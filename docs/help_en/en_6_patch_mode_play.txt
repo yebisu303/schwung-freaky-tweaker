@@ -1,0 +1,118 @@
+Patch Mode (Seq playing)
+Manual
+
+Arrange patches in a sequence
+to build your own
+stutter/glitch effects.
+
+While Rec is off, you can only
+play patterns and check their
+contents; you cannot change
+or delete them.
+
+Press Rec to create, change,
+and delete patterns.
+
+Hold Rec and press Play to
+record pad actions in real
+time.
+
+■ When Rec is off
+Press a pad:
+  Overrides the sequence
+  manually while held.
+  Releasing returns to the
+  sequence.
+  With Punch-In Quantize in
+  System Settings, presses
+  snap to the beat.
+Press a lit STEP:
+  The pad for the patch in
+  that step blinks.
+Shift + STEP:
+  Switches the pattern.
+  (Seq Mode: after a cycle
+    or immediately)
+  Note: Shift + STEP13 is
+    also Schwung's Tools
+    shortcut and exits the
+    module. Set Schwung's
+    Shortcuts > Open With
+    to Shift+Vol.
+Undo + STEP:
+  Plays that pattern once,
+  then returns to the
+  original pattern.
+
+■ Step Rec (Rec on)
+Hold STEP and press a pad:
+  Places the patch.
+Hold a pad and press STEP:
+  Also places the patch.
+Hold a STEP and press
+another STEP:
+  Extends the gate length.
+With Rec on, hold STEP and
+turn an FX Amount knob:
+  Records a value for that
+  step's gate (parameter
+  lock). It holds for the
+  whole gate, then goes
+  back to the old value.
+  The live value does not
+  change. Holding
+  several STEPs writes to
+  all of them.
+Press a STEP and release it
+quickly (within 200ms)
+without doing anything:
+  Deletes that step's gate
+  and knob records. A longer
+  hold does not delete.
+
+■ Punch-In Rec (Rec+Play)
+Press a pad:
+  Applies the FX and records
+  it for as long as you hold
+  it.
+Hold STEP and press a pad:
+  Places the patch.
+
+■ While recording
+Hold Sampling and turn an
+FX Amount knob:
+  Records your knob moves
+  as automation.
+  (Knobs 5-8 assigned to FX
+    Amount record together)
+  The LED under a knob with
+  automation data blinks.
+Hold Delete and touch an
+FX Amount knob:
+  Deletes that knob's
+  automation.
+Hold Copy, press a STEP,
+then another STEP:
+  Copies the first to the
+  second, including gate
+  length.
+Hold Back and turn the jog:
+  Shifts the whole sequence
+  back/forward by one STEP.
+Shift + Delete:
+  Deletes the selected
+  pattern.
+Play button:
+  Stops playback.
+
+■ Looper
+Loop button:
+  Recording starts when the
+  sequence returns to the
+  top. (Loop blinks = waiting)
+Turn Knob 1:
+  Crossfades between the dry
+  sound and the Looper.
+
+Mute (M) button:
+  Opens/closes this manual.

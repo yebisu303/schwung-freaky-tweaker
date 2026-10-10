@@ -1,0 +1,230 @@
+# Changelog
+
+Freaky Tweaker (Ableton Move / Schwung overtake module) の変更履歴。
+新しいものが上。番号は `module.json` / `release.json` の version と同じ。
+
+## v1.9.49
+
+- **パラメータロックをゲート単位に**: STEP + ノブのロックはゲートの頭にだけ記録し、ゲートが鳴っている間 (頭から最後まで) その値を保つ。
+  ゲートが終わるとロック前の値 (ノブ・オートメーション) に戻る。ゲートを伸ばせばロックも伸び、ゲートを消せばロックも消える。
+  ゲートの途中の STEP を押さえてもそのゲートの頭に書く。ゲートの無い STEP には記録しない
+- シーケンスのファイルに `lock a5 a6 a7 a8` (ゲートの頭の行だけ)
+
+## v1.9.48
+
+- **Sampler / MIDI Note の Roll / Euclid**: 押さえたまま Rate (Euclid は Steps) を変えて戻すと鳴らなくなる (または連打になる) 不具合を修正。
+  間隔が変わったら、最後に鳴らした位置から新しい間隔で数え直す
+- **STEP を 200ms 以上押さえてから離したときはゲートを消さない** (試聴だけで離しても消えない)。200ms 未満は従来どおり削除
+- **パラメータロックはゲートの終わりまで同じ値**: 押さえた STEP からそのゲートの最後のステップまで、同じ 1 つの値を書く
+  (ゲートの途中に前の記録が残っていて、途中で値が変わっていた)
+
+## v1.9.47
+
+- **Sampler / MIDI Note の Roll / Euclid をゲートの頭から数えるように**: パッドを押した瞬間・シーケンスのゲートの頭を 1 発目にして、
+  そこから Rate / ステップの間隔で打つ。これまでは小節の頭からの格子で数えていたため、裏で押すと 2 発目以降が表拍の格子に揃い、
+  Euclid はゲートの頭で鳴らなかった
+- **Swing は走行中だけ、トリガーごとに**: 裏の 16 分に来た発だけをスイングぶん遅らせる (例: Rate 1/8D を 3 ステップ目で ON →
+  1 発目はそのまま、2 発目はスイングぶん後ろ)。停止中はスイングなし
+- **停止中の Step Rec で STEP を押さえると試聴**: Rec ON で STEP を押さえている間、そのステップのパッチをそのステップのロック値で鳴らす。
+  離すと元に戻る。走行中は音を変えない
+
+
+- **パラメータロック**: Rec ON (停止中・走行中) で STEP を押さえながら FX Amount のノブ (K5〜K8) を回すと、そのステップだけに値を記録する。
+  鳴っている値は変わらない。複数の STEP を押さえると全部に書く。STEP を押して何もせず離す (削除の操作) で記録も消える
+
+## v1.9.45
+
+- **Warp に Sync / Triplet** (Common): Sync ON で LoopLen を BPM 基準の拍長に (1/128〜1/4。Triplet On で 1/24〜1/6)。
+  Common の並びは Reset / Sync / Triplet (Triplet は Sync ON のときだけ)。旧パッチは Sync OFF
+- **Delay (Insert / Send) に Type** (Common の 3 番目): Normal / PingPong。PingPong は繰り返しが左 → 右 → 左 … と交互に跳ねる。旧パッチは Normal
+
+## v1.9.44
+
+- Knob Assign 画面の行を Patch Mode と同じ並びに (1 ドット字下げ、1 行目だけさらに 2 ドット右でコロンの位置を揃える)
+- Patch Mode の「M: Manual」を 1 ドット下へ (上の行と 1 ドット空ける)
+
+## v1.9.43
+
+- **System Settings の並べ替え**: Seq Mode / Line In / MIDI Clock Out / MIDI Clock Delay / Punch-In Quantize / Automation Slew (K1〜K6)。
+  「Punch-In Qntz」を「Punch-In Quantize」に。下の「any button: close」を削除
+- **Automation Slew** (System Settings K6、0〜400%、初期値 0%): 記録したオートメーションのステップの頭で、前の値から
+  そのステップの値へ「1 ステップの x%」の時間をかけて直線で動く。0% はこれまでどおりの階段状。0 付近が細かく調整できる
+- Knob Assign 画面で Shift なしのパッドを押すと、画面を閉じて Patch Mode へ戻る (パッドの動作はそのまま行う)
+- Knob Assign / System Settings / Looper Settings の値を 2 ドット左へ (触れたときの枠と重なっていた)
+- Patch Mode で Looper を使っていないときは、左下に「M: Manual」を出す
+
+## v1.9.42
+
+- **ノブアサイン (Knob Assign)**: パッチごとに、Slot1〜4 の FX Amount をどのノブ (K5〜K8) で動かすか決められるように。
+  Patch Mode で **Shift + パッド** → そのパッチの Knob Assign 画面 (K1〜K4 で Slot1〜4)。FX の ON/OFF は変わらない。
+  既存のパッチは全 Slot が K8 (これまでと同じ)。値はノブごとに 1 つで全パッチ共通
+- ゲージは使っているノブの数 (1〜4 本) に分かれる。Morph / Common Edit などでパラメータに使っているノブは、その画面ではパラメータが優先
+- **ノブの LED**: FX Amount のノブは値で 青 → 紫 → 赤 に。オートメーションの記録があるノブは点滅。
+  Morph / Common Edit のパラメータのノブは白の明るさ 5 段 (これまで色がランダムに見えていたのを修正)
+- オートメーションはノブごとに記録 (複数のノブを同時に記録できる)。Delete + ノブのタッチでそのノブの記録だけ消す
+- 外部 MIDI CC は K5〜K8 = CC1〜CC4 (**K8 は CC1 → CC4 に変わった**)
+
+## v1.9.41
+
+- **DubSiren に Low Cut** (Common): OFF / 25〜100Hz (1Hz 刻み)、初期値 OFF。サイレンの音だけの 12dB/oct ハイパス。旧パッチは OFF で読み込む
+- ヘルプのスクロールバーの高さを 3 → 8 ドットに
+
+## v1.9.40
+
+- **ヘルプ画面にスクロールバー**: 右端に 1×3 ドットのバーを出し、いま全体のどこを見ているかを示す (一番上で上端、一番下で下端)。
+  ヘルプ画像が無いときの文字だけの表示には出さない
+
+## v1.9.39
+
+- **OSC / Sample 音量表示の枠と「Volume Adjust:」の位置を固定**。これまでは表示する dB の文字数で枠の幅と文字の位置が少し動いていた。
+  いちばん幅の広い値に合わせた幅で固定し、値はラベルの直後に左詰めで出す
+
+## v1.9.38
+
+- **OSC / Sample の音量オフセット**: Edit Mode (Morph Edit を含む) と Patch Mode で、ノブに触れずに Up (+) / Down (−) を押すと、
+  OSC (DubSiren / Sampler / NoiseGenerator) の音量を 1dB ずつ変える (−16〜+6dB、初期値 0dB)。全パッチ共通で、
+  モジュールを起動するたびに 0dB へ戻る。変えると画面中央に `OSC / Sample` / `Volume Adjust: +3dB` を 1 秒表示。
+  押し続けると連続で変わる。外部入力の音量は変わらない。ノブに触れているときは従来どおりパラメータの最小単位送り。
+  System Settings / Common / Looper Settings では Up / Down は画面を閉じるだけ
+- **BPM の 0.1 刻みは「ジョグを押し込みながら回す」に** (これまでの Down + ジョグから変更)。押し込んで回したあと、
+  離さずにいてもオート BPM は切り替わらない
+- **Shift + ノブ8 (FX Amount の微調整) を廃止**。Shift + ノブ8 は何もしない (今後の機能のため空けてある)
+- 日本語ヘルプ (FX Select) の 1 行が画面幅を 2px はみ出していたのを折り返した
+
+## v1.9.37
+
+- **OSC (Sound Generator) の余韻に、後ろのスロットの Insert FX がかかり続けるように**。パッチを OFF にしても、
+  外部入力はすぐ素通しに戻り、OSC の余韻だけは Filter などを通したまま消えるまで鳴る。後ろの Delay などには余韻が入り続ける。
+  Roll / TapeStop などの Trigger 系は OFF で止まり、余韻はそのまま通る
+
+## v1.9.36
+
+- **ファクトリーサンプルを 12 個に** (CHH_1 / CLAP_1〜4 / KICK_1 / OHH_1 / RIDE_1 / SNARE_1〜4)。
+  これまでの `sd_ab99.wav` は `SNARE_4.wav` に名前が変わった (中身は同じ)
+
+## v1.9.35
+
+- **Filter にエンベロープフォロワー** (Common): Env Amt (-100〜+100%、±0 付近が細かい 2 乗カーブ) / Env Attack (0〜100ms) /
+  Env Release (0〜3000ms) / Env Smooth (0〜100%)。Filter に入ってくる音の大きさで Cutoff を動かす。
+  音の大きさは過去 1 小節 (BPM 基準) の最小〜最大を 0〜100% にするので、入力の音量に関係なく同じように動く。
+  旧パッチは Env Amt 0% (動かない) で読み込む
+
+## v1.9.34
+
+- **TapeStop の Curve と Warp の Reset を Common へ**。旧パッチで開始と終了が違う場合は開始の値を使う
+- **Shimmer(Send) / TapeEcho(Send) の Send / Return を % 表示に** (Delay / Reverb と揃えた)。音は変わらない。
+  以前の Return の dB 表示は実際より +6dB 大きかった (既定 50% が「0.0dB」、100% が「+6.0dB」と出ていた)
+
+## v1.9.33
+
+- **3Band EQ の Q を固定 (0.71)**。QHi / QMid / QLow を Common 画面から外し、Amt Curve を他の FX と同じく先頭に戻した
+- **NoiseGenerator: Shape を Common へ / Delay Send (Common、0〜100%、既定 100%) を追加**。100% がこれまでの送り量で、
+  旧パッチは 100% で読み込む
+- **Common Param 画面で Edit Mode の開始・終了パッドを押すと、直接 Morph Edit 画面へ移る**
+  (以前は一度 Edit Mode に戻り、もう一度押す必要があった)
+
+## v1.9.32
+
+- **【削除】パッチ切替時の遷移ディレイ**。パッドでパッチを切り替えると (FX Amount 12.5% 超)、最終ミックスに
+  350ms / フィードバック 0.35 のディレイを約 3.4 秒足していた。Tape Stop などの無音部分で直前のパッチの音が繰り返されて聞こえた
+- **Tape Stop に Release Echo (Common、On / Off、既定 Off)**。Tape Stop が効き始めた瞬間から、止まっていく音を
+  1/8D (BPM 基準) で繰り返す。フィードバック・音量・消え方は旧・遷移ディレイと同じ。Trigger が STOP のときだけ鳴り、
+  RUN に戻すか解除すると止まる
+- **新 Insert FX「3Band EQ」**。Morph: Hi / Mid / Low (-26〜+6dB)。Common: FreqHi / FreqMid / FreqLow / QHi / QMid / QLow。
+  ロード時は Low だけ 0 → -26dB。Q は調整用の暫定表示で、Common の Amt Curve は暫定で 7 行目 (画面の外、K7)
+- **Saturator の Chara を Common へ**。旧パッチで開始と終了が違う場合は開始の値を使う
+- **【修正】起動時に確保された Tape Stop の音が約 -21dB で揺れていた**。入力履歴を作る前に起動時のパッチの FX を
+  確保していたため (Reverse / Roll も同じ理由で履歴の長さを 0 と覚えていた)。モジュールを起動し直すまで直らなかった
+- Common / Morph 画面で、値が短いときは名前を 14 文字まで表示 (「Release Echo」)
+
+## v1.9.31
+
+- **System Settings に Line In (On / Off、既定 Off) を追加** (K5)。v1.9.28 で削除した Line In の合流を、設定付きで戻した。
+  On にすると、モジュールが入力メールボックス (`audio_in`) を読んで原音に足す。ケーブル未検出の間は足さない
+  (`host_line_in_connected()` の 1 秒ポーリングを ui.js に戻した)。Move の Sampling 画面でモニターを On にしているときは
+  Off のまま使う (同じ音が 2 回入る)。settings.txt の `line_in`、Delete + K5 で Off に戻る。status の `line_in` も復活
+- **【修正】MIDI Clock Out を Off で保存しても、再起動すると On に戻っていた** (v1.9.27〜30)。既定値の代入が
+  settings.txt の読み込みより後にあった
+- 出口のクリップ (v1.9.30 の試験導入) はそのまま
+
+## v1.9.30
+
+- **出口のクリップを変更 (試験導入)**。−1 dBFS までは一切触らず、それを超えた部分だけを丸める。
+  以前は素通しの音にも `tanh` が掛かっており、大きい音ほど削れていた (Line In の TR-909 がモジュール起動で約 −2 dB)
+- **Sample の一覧画面を修正**: 見出しの `/` が二重 (`user/snare//`) だった / 枠が見出し行や別のファイルに当たり、
+  選んだものと鳴るものが違って見えた / カーソルがファイルを飛ばすように見えた
+
+## v1.9.29
+
+- **Sampler のサンプルをパッチに名前で保存する**。サンプルを足し引きしても、パッチは同じサンプルを指す。
+  名前のサンプルが無いときは user の一番上、user が空なら factory の一番上を選ぶ。旧パッチはそのまま読める
+- **ファクトリーサンプル `sd_ab99.wav` を同梱**。`scripts/build.sh` が `samples/` を配布物へコピーするようにした
+  (v1.9.28 ではコピーしておらず、factory サンプルが実機に入らなかった)
+- Common 画面のサンプル名から `user/` / `factory/` を外して表示
+
+## v1.9.28
+
+- **【削除】Line In の合流**。モジュールが入力メールボックス (`audio_in`) を自前で読んで原音に足す処理を消した。
+  外部入力は **Move の Sampling 画面でモニターを On** にすれば Move 本体の音として入ってくるので、
+  足すと同じ音が 2 回混ざる。実測で静かな区間 +5.1 dB / 全体 +2.0 dB 大きくなり、出口のソフトクリップで潰れていた。
+  ケーブル未接続時に内蔵マイクが混ざる危険 (`host_line_in_connected()` のポーリング) も無くなった。
+  set_param の `line_in` / `line_in_ok` / `line_in_gain`、status の `line_in`、ui.js の `LINE_IN_*` 定数も削除
+- **Sampler のサンプルを 2 か所から読む**。user (`/data/UserData/UserLibrary_base/Samples/Schwung/FreakyTweaker/`) と
+  factory (`<module_dir>/samples/`)。一覧は user → factory の順で、見出しに `user/`、`factory/kick/` のようにフォルダの道筋を出す
+- **System Settings で Delete が画面を閉じなくなった**。代わりに **Delete + ノブタッチでその項目を初期値へ戻す**
+  (K1 Standard / K2 Off / K3 +0ms / K4 On)
+
+## v1.9.27
+
+- System Settings に **MIDI Clock Out (On / Off)** を追加。On でも **Move 本体の MIDI Clock Out が有効な間は送らない**
+  (Move の `Settings.json` の `midiClockMode` を 1 秒ごとに見る)。両方が送っていた間は外部機器のテンポが 2 倍になっていた
+
+## v1.9.26
+
+- **Seq Trig Dly はシーケンスに置かれたトリガーにだけ掛かる**。手動 (パッド、Punch-In Quantize、Toggle) と停止中は、
+  + でも − でも押したタイミングで鳴る
+
+## v1.9.25
+
+- **シーケンスのゲートの頭も先読みする**。マイナスの Seq Trig Dly で、1 発目から指定ぶん早く鳴る (Sampler / MIDI Note)
+- MIDI Note が、同じパッチを隙間なく並べたときにゲートの頭で鳴り直すようになった (Sampler と同じ)
+- 鳴っているパッチから隙間なく別のパッチへ移ると 3ms 後にもう 1 発鳴っていたのを修正
+- Shift + STEP13 で終了してしまう件 (Schwung のショートカット) を README とマニュアルに記載
+
+## v1.9.24
+
+- **マイナスの Seq Trig Dly**: 走行中の Roll / Euclid の 2 発目以降を、その分だけ先読みして早く鳴らす
+- **スイングの二重掛けを修正**。走行中の Roll / Euclid が、シーケンサのスイングにさらに自分のスイングを重ねていた
+  (Swing 58% で裏の 16 分が最大 19.7ms 遅れていた)
+
+## v1.9.23
+
+- MIDI Note / Program Change / Control Change の内部オフセット +30ms を 0 に
+- System Settings に **MIDI Clock Delay (-100〜+100ms)** を追加。+ で送出クロックを遅らせ、− で早める
+
+## v1.9.22
+
+- Sampler の Seq Trig Dly の内部オフセット +30ms を 0 に (表示どおりのタイミングで鳴る)
+
+## v1.9.21
+
+- **Swing 中に送出クロックと内部シーケンスがずれる不具合を修正**。ステップの境目でブロックを分けて進めるようにした
+  (120 BPM / Swing 60% で 10 分後 +878ms → ずれなし)
+- 走行中のクロックはシーケンス自身の位置から作る。Start と同じブロックで頭の F8 を送る (以前は 1 tick 遅れていた)
+
+## v1.9.20
+
+- **Triplet (Common)** を追加。Rate / Time の拍長一覧を「三連符なし 12 段」と「三連符だけ 8 段」で切り替える。
+  対象は Delay ×2 / TapeEcho ×2 / BeatRepeat (Rate) / Roll / Reverse / RhythmicGate / Particulizer /
+  NoiseGenerator / Sampler (Roll) / MIDI Note (Rate・Gate Time)
+
+## v1.9.19 以前
+
+- v1.9.19: Auto BPM が Line In の音を聞いていなかった問題を修正 + 0.1 BPM 精度
+- v1.9.14〜18: Punch-In の表示、公開用の LICENSE / THIRD_PARTY_NOTICES / release.json、ヘルプ画像
+- v1.9.13: 起動時の自動スタートと「STEP 6 / 11 から始まる」を修正
+- v1.9.12: Move 再生中の Play を Move の次の小節の頭から
+- v1.9.11: 起動時 (Loading...) の音切れ対策
+- v1.9.10: Sync 中の Time を連続モーフィング / 行コピー・クリア
+- v1.9.9: 等パワー Mix / ノブに触れて + − / Amt Curve / 保存枠 12 化
+- v1.9.0〜1.9.8: PitchShifter のエンジンと Bend、パラメータ表示幅、Noise Gate を非表示に

@@ -1,0 +1,138 @@
+Common Param Manual
+
+Sets the basic parameters of
+the FX.
+
+Values here do not morph with
+Knob 8 and are shared by the
+start and end points.
+(Types, modes, and so on)
+
+Amt Curve sets the curve of
+how the parameters follow
+Knob 8 (FX Amount).
+
+FX Focus sets the frequency
+band the FX is applied to.
+For example, if you focus on
+the highs, the lows stay dry,
+so you can process only the
+band you want while keeping
+the character of the dry
+sound.
+
+■ Common Param
+Turn Knobs 1-6:
+  Edits the parameters.
+Touch Knobs 1-6 and press
+Up (+) / Down (-):
+  Moves the value by one
+  unit. Hold to repeat.
+Hold Delete and
+touch Knobs 1-6:
+  Resets the parameter to its
+  default.
+
+■ Knob 1: Amt Curve
+  Available on all FX.
+  At the center (Lin), the
+  parameters change evenly
+  with Knob 8.
+  Turn right for Log (up to
+  Log 100): most of the change
+  happens early on Knob 8.
+  Turn left for Exp (up to
+  Exp 100): most of the change
+  happens late on Knob 8.
+  The start and end values
+  stay the same.
+
+■ Knob 2: FX Focus
+  At the center (flat), the FX
+  applies to the full range.
+  Turn left for a low-pass
+  (down to 250Hz), right for a
+  high-pass (up to 8kHz).
+  The FX applies only to the
+  band that passes; the rest
+  stays dry.
+  Not available on OSC,
+  MIDI Tool and 3Band EQ.
+
+■ Knob 3 and up: fixed values
+  (Knob 2 and up on OSC and
+  MIDI Tool)
+  Filter: Env Amt /
+    Env Attack / Env Release /
+    Env Smooth
+  Delay: Type (Normal /
+    PingPong) / Sync / Triplet
+  Shimmer: Pitch
+  TapeEcho: Mode / Sync /
+    Triplet
+  Saturator: Chara
+  TapeStop: Sync / Curve /
+    Release Echo
+  Warp: Reset / Sync /
+    Triplet (Sync makes
+    LoopLen 1/128-1/4)
+  3Band EQ (from Knob 2):
+    FreqHi / FreqMid /
+    FreqLow
+  BeatRepeat / Roll /
+    Reverse / RhythmicGate:
+    Triplet
+  DubSiren: OSC/LFO Shape /
+    Low Cut
+  Sampler: Sample / Mode /
+    Seq Trig Dly / Triplet
+  NoiseGenerator: Shape /
+    Delay Send / Triplet
+  Particulizer: Pitch /
+    Stereo Width / Sync /
+    Triplet
+  MIDI Tool: MIDI Ch, etc.
+    (MIDI Note: Triplet too)
+
+■ Env (Filter)
+  Moves Cutoff with the level
+  of the incoming sound.
+  Env Amt: how far and which
+    way (full range at ±100%;
+    fine control near 0)
+  Env Attack / Release: how
+    fast it follows the sound
+  Env Smooth: how smooth the
+    movement is
+  The level is measured
+  against the quietest and
+  loudest of the last bar, so
+  it moves the same at any
+  volume.
+
+■ Release Echo (TapeStop)
+  When On, the sound that is
+  slowing down repeats at
+  1/8D (from the BPM), from
+  the moment the stop starts.
+  Only while Trigger is STOP;
+  back to RUN or releasing
+  the patch stops it.
+
+■ Triplet
+  Switches the Rate / Time
+  note list to triplets
+  (1/24 .. 12/3).
+  On FX with Sync it appears
+  only while Sync is ON.
+
+Press a start / end pad of
+Edit Mode:
+  Goes straight to the
+  Morph Edit screen.
+Press any button:
+  Closes the Common Param
+  screen.
+
+Mute (M) button:
+  Opens/closes this manual.

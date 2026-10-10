@@ -1,0 +1,13 @@
+export const MoveMainButton = 3;
+export const MoveShift = 49;
+export const MovePlay = 85;
+export const MoveRec = 86;
+export const MoveBack = 51;
+export const MoveMute = 88;
+export const MoveLoop = 58;
+export const MoveMenu = 50;
+export const PureRed = 127;
+export const MoveRow1 = 43;
+export const WhiteLedOff = 0x00;
+export const WhiteLedDim = 0x10;
+export const WhiteLedBright = 0x7c;

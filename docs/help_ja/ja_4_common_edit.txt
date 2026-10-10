@@ -1,0 +1,130 @@
+Common Param 操作説明
+
+FXの基本パラメータを
+設定する画面です。
+
+ここにある値はノブ8で
+モーフィングせず
+開始～終了で共通です。
+(種類やモードの選択など)
+
+Amt Curveは、
+ノブ8(FX Amount)に対する
+パラメータの変化の
+カーブを決める機能です。
+
+FX Focusは、FXをかける帯域を
+指定できる機能です。
+例えば、高域だけを指定すれば
+低域は原音のまま残るので
+原音の良さを活かしたまま
+狙った帯域だけを加工できます。
+
+■ Common Param
+ノブ1〜6を回す:
+　パラメータを編集します。
+ノブ1〜6にタッチしながら
+Up(+) / Down(−)を押す:
+　値を最小単位で1つ動かします。
+　押し続けると連続で動きます。
+Deleteを押しながら
+ノブ1〜6にタッチ:
+　パラメータを
+　初期値に戻します。
+
+■ ノブ1: Amt Curve
+　全てのFXにあります。
+　真ん中(Lin)ではノブ8に対して
+　パラメータが
+　均等に変化します。
+　右に回すとLog(最大Log 100):
+　ノブ8の回し始めで大きく変化。
+　左に回すとExp(最大Exp 100):
+　ノブ8の回し終わりで
+　大きく変化。
+　開始・終了地点の値は
+　変わりません。
+
+■ ノブ2: FX Focus
+　真ん中(flat)では全帯域に
+　FXがかかります。
+　左に回すとローパス
+　(最低250Hz)、右に回すと
+　ハイパス(最大8kHz)。
+　通した帯域だけにFXが適用され
+　残りは原音のまま出ます。
+　OSC、MIDI Tool、
+　3Band EQにはありません。
+
+■ ノブ3〜: FXごとの固定値
+　(OSCとMIDI Toolはノブ2〜)
+　Filter: Env Amt /
+　　Env Attack / Env Release /
+　　Env Smooth
+　Delay: Type (Normal /
+　　PingPong) / Sync / Triplet
+　Shimmer: Pitch
+　TapeEcho: Mode / Sync /
+　　Triplet
+　Saturator: Chara
+　TapeStop: Sync / Curve /
+　　Release Echo
+　Warp: Reset / Sync /
+　　Triplet (SyncでLoopLenが
+　　1/128〜1/4の拍長に)
+　3Band EQ (ノブ2〜):
+　　FreqHi / FreqMid /
+　　FreqLow
+　BeatRepeat / Roll /
+　　Reverse / RhythmicGate:
+　　Triplet
+　DubSiren: OSC/LFO Shape /
+　　Low Cut
+　Sampler: Sample / Mode /
+　　Seq Trig Dly / Triplet
+　NoiseGenerator: Shape /
+　　Delay Send / Triplet
+　Particulizer: Pitch /
+　　Stereo Width / Sync /
+　　Triplet
+　MIDI Tool: MIDI Ch など
+　　(MIDI Note は Triplet も)
+
+■ Env (Filter)
+　入ってくる音の大きさで
+　Cutoffを動かします。
+　Env Amt: 動かす量と向き
+　　(±100%で全範囲。0付近は
+　　細かく調整できます)
+　Env Attack / Release:
+　　音の追従の速さ
+　Env Smooth: 動きのなめらかさ
+　音の大きさは、過去1小節の
+　最小〜最大を基準にするので
+　音量に関係なく同じように
+　動きます。
+
+■ Release Echo (TapeStop)
+　Onにすると、止め始めた
+　瞬間から、止まっていく音を
+　1/8D(BPM基準)で繰り返します。
+　TriggerがSTOPのときだけ
+　鳴り、RUNに戻すか解除すると
+　止まります。
+
+■ Triplet
+　Rate / Time の拍長を
+　三連符(1/24〜12/3)に
+　切り替えます。
+　Sync を持つFXでは
+　Sync ON のときだけ出ます。
+
+Edit Modeの開始・終了パッドを
+押す:
+　そのままMorph Edit画面へ
+　移ります。
+いずれかのボタンを押す:
+　Common Param画面を閉じます。
+
+Mute(M)ボタン:
+　このマニュアルを開閉します。

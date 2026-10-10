@@ -1,0 +1,499 @@
+/* harness.mjs — ui.js をスタブ環境で実行し、各画面状態で例外が出ないか検証する。
+ *
+ * ui.js の関数定義漏れや undefined 参照は、実機では「起動直後に落ちる」という
+ * 形でしか現れず原因が分かりにくい (v0.18で実際に発生: bpmLabel の定義を
+ * 置換ミスで消していた)。ここで全画面パターンを描画して事前に捕まえる。
+ *
+ *   node test/ui/harness.mjs <ui.jsのコピー>
+ */
+globalThis.clear_screen = () => {};
+/* 画面は128x64px、1文字6px。はみ出しはその場で失敗させる。
+ * 実機だと文字が切れるだけで気づきにくいため。 */
+globalThis.__overflow = [];
+/* スプラッシュ画像は「使えない」ことにして、即座に通常画面へ進める。
+ * 1 を返すと 1 秒間スプラッシュに留まり、各画面の描画が走らないまま
+ * 「ok」になってしまう (v1.7 で drawSampleList の定義漏れを見逃した原因)。 */
+globalThis.draw_image = () => 0;
+globalThis.print = (x, y, t, s, col) => {
+  if (typeof t !== "string") throw new Error("print got " + typeof t);
+  globalThis.__prints.push([x, y, t, s]);
+  /* 実機の文字幅 (プロポーショナル) で右端を測る。最後の文字の後ろの字間 1 ドットは切れても見えない (v1.9.17) */
+  const w = x + globalThis.text_width(t) - 1;
+  if (w > 128) globalThis.__overflow.push(`x=${x} w=${w} "${t}"`);
+  if (y > 57 && !globalThis.__allow_bottom) globalThis.__overflow.push(`y=${y} (下端超過) "${t}"`);
+};
+globalThis.__rects = [];
+globalThis.draw_rect = (x, y, w, h, v) => { globalThis.__rects.push([x, y, w, h, v]); };
+/* Schwung の画面フォント (scripts/generate_font.py の 5x7) を実幅に詰めたときの各文字の幅。字間は 1 ドット。
+ * 実機の font.png はこれを詰めて使う (プロポーショナル)。v1.9.16 で実機の余白と一致を確認 */
+const GLYPH_W = {" ": 5, "!": 1, "\"": 3, "#": 5, "$": 5, "%": 5, "&": 5, "'": 2, "(": 3, ")": 3, "*": 5, "+": 5, ",": 2, "-": 5, ".": 2, "/": 5, "0": 5, "1": 3, "2": 5, "3": 5, "4": 5, "5": 5, "6": 5, "7": 5, "8": 5, "9": 5, ":": 2, ";": 2, "<": 4, "=": 5, ">": 4, "?": 5, "@": 5, "A": 5, "B": 5, "C": 5, "D": 5, "E": 5, "F": 5, "G": 5, "H": 5, "I": 3, "J": 5, "K": 5, "L": 5, "M": 5, "N": 5, "O": 5, "P": 5, "Q": 5, "R": 5, "S": 5, "T": 5, "U": 5, "V": 5, "W": 5, "X": 5, "Y": 5, "Z": 5, "[": 3, "\\": 5, "]": 3, "^": 5, "_": 5, "`": 3, "a": 5, "b": 5, "c": 4, "d": 5, "e": 5, "f": 5, "g": 5, "h": 5, "i": 3, "j": 4, "k": 4, "l": 3, "m": 5, "n": 5, "o": 5, "p": 5, "q": 5, "r": 5, "s": 5, "t": 5, "u": 5, "v": 5, "w": 5, "x": 5, "y": 5, "z": 5, "{": 3, "|": 1, "}": 3, "~": 5};
+globalThis.text_width = (t) => { let w = 0; for (const c of t) w += (GLYPH_W[c] !== undefined ? GLYPH_W[c] : 5) + 1; return w; };
+globalThis.__tw_ink = (t) => globalThis.text_width(t) - 1;   /* 末尾の字間を除いた実幅 */
+
+/* 白黒反転の検査用: 白い塗りつぶしと、print の色を記録する (v1.9.15) */
+globalThis.__fills = []; globalThis.__prints = [];
+globalThis.fill_rect = (x, y, w, h, v) => { if (v) globalThis.__fills.push([x, y, w, h]); };
+globalThis.move_midi_internal_send = () => {};
+globalThis.host_line_in_connected = () => true;
+
+let store = {};
+globalThis.host_module_set_param = (k,v) => { store[k]=v; };
+
+const STATUS = {
+  patch: 0, amount: 0.42, bpm: 128.0, clock: 0,
+  edit_row: -1, edit_end: -1, fxsel_row: -1, fxsel_idx: 0,
+  touch: null, pnames: [], pvals: [], pnorm: [],
+  patch_mode: 0, shift: 0, shift_key: 0, modified: 0, col: [49,173,255],
+  patch_active: 1, behaviour: 0, line_in: 1, clock_out: 0, view_patch: 0,
+  seq_run: 0, seq: 0, seq_step: 0, swing: 0.5, oneshot: -1, oneshot_pending: -1, sel_patch: 0,
+  seq_rec: 0, punch_rec: 0, help: 0, nudge: 0, bpm_auto: 0, show_swing: 0, help_scroll: 0,
+  mutes: [0,0,0,0],
+  rows: [
+    {fx:"DRY", mode:"send", start:-1, end:-1},
+    {fx:"Filter", mode:"send", start:0, end:7},
+    {fx:"-", mode:"send", start:-1, end:-1},
+    {fx:"TapeStop", mode:"send", start:2, end:6},
+  ],
+};
+let variant = STATUS;
+globalThis.host_module_get_param = (k) => {
+  if (k === "ping") return "pong";
+  if (k === "status") return JSON.stringify(variant);
+  if (k === "leds") return new Array(32).fill(0).join(",");
+  if (k === "steps") return new Array(16).fill(0).join(",");
+  if (k === "syncdiag") return JSON.stringify({err:0,errmax:0,pos:0,beat:0,blocks:10,frames:1280,bpm:120});
+  if (k === "fx_list") return JSON.stringify(["Filter","BitCrush","Saturat"]);
+  return null;
+};
+
+await import(process.argv[2]);
+
+globalThis.init();
+let failures = 0;
+/* v1.9.40: ヘルプのスクロールバー。画像版のヘルプでは右端 x=127 に 1x8 ドット (v1.9.41 で 3 → 8) の白いバーだけを描き、
+ * 一番上で y=0、一番下 (help_max_scroll = 画像の高さ - 64) で y=56、その間は比例。テキスト版には出さない。
+ * ヘルプ画像は「使えない」と一度判定されると覚えられるので、他の場面より先に検査する */
+{
+  const fs = await import("fs");
+  const src = fs.readFileSync(process.argv[2], "utf8");
+  const H = {};
+  for (const m of src.matchAll(/"help_([a-z]+)_(en|ja)\.png",\s*h:\s*(\d+)/g)) H[m[1] + ":" + m[2]] = +m[3];
+  const KINDS = { main: {}, fxsel: { fxsel_row: 1, fxsel_idx: 3 }, morph: { edit_row: 1, edit_end: 0 }, common: { common_row: 1 },
+                  patch: { patch_mode: 1, seq_run: 0 }, playing: { patch_mode: 1, seq_run: 1 } };
+  const saveImg = globalThis.draw_image;
+  let imgCalls = [];
+  globalThis.draw_image = (path, x, y, w, v) => { imgCalls.push([path, x, y]); return path.indexOf("splash") < 0 ? 1 : 0; };
+  let bad = [], n = 0, extra = [];
+  for (const [kind, over] of Object.entries(KINDS)) {
+    for (const [lang, li] of [["en", 0], ["ja", 1]]) {
+      const h = H[kind + ":" + lang], mx = h - 64;
+      for (const [sc, wantY] of [[0, 0], [mx, 56], [Math.round(mx / 2), Math.round(0.5 * 56)], [8, Math.round(8 / mx * 56)], [mx - 8, Math.round((mx - 8) / mx * 56)]]) {
+        variant = Object.assign({}, STATUS, over, { help: 1, help_lang: li, help_scroll: sc });
+        for (let i = 0; i < 2; i++) { globalThis.tick(); await new Promise(r => setTimeout(r, 90)); }
+        globalThis.__fills = []; imgCalls = []; globalThis.tick();
+        const bars = globalThis.__fills.filter(f => f[0] >= 126);
+        const img = imgCalls.find(c => c[0].indexOf("help_" + kind + "_" + lang) >= 0);
+        n++;
+        const ok = img && img[2] === -sc && bars.length === 1 && bars[0][0] === 127 && bars[0][1] === wantY && bars[0][2] === 1 && bars[0][3] === 8 &&
+                   +store.help_max_scroll === mx;
+        if (!ok) bad.push(`${kind}/${lang} sc=${sc}: bars=${JSON.stringify(bars)} want y=${wantY} img=${JSON.stringify(img)} max=${store.help_max_scroll}/${mx}`);
+        if (sc === 8) extra.push(`${kind}/${lang} h=${h}: 8dot->y${bars[0] ? bars[0][1] : "?"}`);
+      }
+    }
+  }
+  console.log((bad.length === 0 ? "ok   " : "FAIL ") + `help_scrollbar: 12 images x 5 positions (${n} cases) -> x=127, 1x8, top y=0 / bottom y=56 / middle y=28` +
+              (bad.length ? "\n     " + bad.slice(0, 5).join("\n     ") : ""));
+  if (bad.length) failures++;
+  /* スクロール量が下限を一瞬超えても、バーは画面内 (y=61) に留まる */
+  {
+    const mx = H["common:en"] - 64;
+    variant = Object.assign({}, STATUS, KINDS.common, { help: 1, help_lang: 0, help_scroll: mx + 40 });
+    for (let i = 0; i < 2; i++) { globalThis.tick(); await new Promise(r => setTimeout(r, 90)); }
+    globalThis.__fills = []; globalThis.tick();
+    const bars = globalThis.__fills.filter(f => f[0] >= 126);
+    const ok = bars.length === 1 && bars[0][1] === 56;
+    console.log((ok ? "ok   " : "FAIL ") + `help_scrollbar: scroll past the end stays at y=${bars[0] ? bars[0][1] : "?"}`);
+    if (!ok) failures++;
+  }
+  /* ヘルプ以外の画面には出さない */
+  {
+    variant = Object.assign({}, STATUS);
+    for (let i = 0; i < 2; i++) { globalThis.tick(); await new Promise(r => setTimeout(r, 90)); }
+    globalThis.__fills = []; globalThis.tick();
+    const ok = !globalThis.__fills.some(f => f[0] === 127 && f[2] === 1 && f[3] === 8);
+    console.log((ok ? "ok   " : "FAIL ") + "help_scrollbar: not drawn outside the manual");
+    if (!ok) failures++;
+  }
+  /* 画像が使えないとき (テキスト版) は出さない (3-B) */
+  {
+    globalThis.draw_image = () => 0;
+    variant = Object.assign({}, STATUS, KINDS.morph, { help: 1, help_lang: 1, help_scroll: 40 });
+    for (let i = 0; i < 2; i++) { globalThis.tick(); await new Promise(r => setTimeout(r, 90)); }
+    globalThis.__fills = []; globalThis.__prints = []; globalThis.tick();
+    const text = globalThis.__prints.length > 0;
+    const ok = text && !globalThis.__fills.some(f => f[0] >= 126);
+    console.log((ok ? "ok   " : "FAIL ") + `help_scrollbar: text fallback (${globalThis.__prints.length} lines) has no bar`);
+    if (!ok) failures++;
+  }
+  console.log("      help_scrollbar 8-dot (1 jog notch) moves: " + extra.join(", "));
+  globalThis.draw_image = saveImg;
+}
+const scenarios = {
+  "default":      {},
+  "edit":         { edit_row: 1, edit_end: 0,
+                    pnames:["InGain","Cutoff","Reso","Type","Drive","OutGain"],
+                    pvals:["0.0dB","14.0kHz","15%","LP","1.0x","0.0dB"],
+                    pnorm:[1,0.85,0.15,0,0,0.5] },
+  "edit7_touch":  { edit_row: 1, edit_end: 0, __allow_bottom: 1,
+                    pnames: ["Mode","RepeatRate","Sync","Intensity","Bal","Mix","OutGain"],
+                    pvals: ["H123","300ms","OFF","40%","Echo","0%","0.0dB"],
+                    touch: { knob: 7, value: "0.0dB" } },
+  "edit+touch":   { edit_row: 1, edit_end: 1, touch:{knob:2,value:"14.0kHz"},
+                    pnames:["InGain","Cutoff"], pvals:["0.0dB","14.0kHz"], pnorm:[1,0.85] },
+  "shift":        { shift: 1 },
+  "patch_mode":   { patch_mode: 1, modified: 1 },
+  "fxsel":        { fxsel_row: 2, fxsel_idx: 1 },
+  "int_bpm":      { clock: 0, bpm: 20 },
+  "sync":         { clock: 1, bpm: 174 },
+  "mutes":        { mutes: [1,0,1,0] },
+  "no_line_in":   { line_in: 0 },
+  "seq_running":  { seq_run: 1, seq: 3, seq_step: 7, swing: 0.62 },
+  "clock_master": { seq_run: 1, clock_out: 1, behaviour: 1 },
+  "seq_rec":      { seq_run: 1, seq_rec: 1, behaviour: 1, patch_mode: 1 },
+  "seq_steprec":  { seq_run: 1, seq_rec: 1, patch_mode: 1 },
+  "seq_audition": { seq_run: 0, behaviour: 1, patch_mode: 1 },
+  "seq_punchrec": { seq_run: 1, punch_rec: 1, patch_mode: 1 },
+  "patch_edit_tgt": { patch_mode: 1, seq_run: 1, behaviour: 1, view_patch: 11, patch: 3 },
+  "help":         { patch_mode: 1, help: 1 },
+  "help_main":    { help: 1, help_lang: 1 },
+  "help_main_en": { help: 1, help_lang: 0 },
+  "help_fxsel":   { help: 1, fxsel_row: 1, fxsel_idx: 3 },
+  "help_morph":   { help: 1, edit_row: 1, edit_end: 0 },
+  "help_common":  { help: 1, common_row: 1 },
+  "help_patch":   { help: 1, patch_mode: 1, seq_run: 0 },
+  "help_playing": { help: 1, patch_mode: 1, seq_run: 1 },
+  "common_edit":  { common_row: 1, edit_row: -1, edit_end: -1, pnames: ["Mode"], pvals: ["RE-201"], pnorm: [0.5] },
+  /* PitchShifter の Common。"2:Bend(Rise)" は "N:" 込みで 12 文字あり、
+   * 値の列 (既定 x=72 = 11 文字) をはみ出す。v1.9.7 で 12 文字のときだけ右へ寄せた */
+  "common_longname":{ common_row: 1, edit_row: -1, edit_end: -1,
+                      pnames: ["FX Focus", "Bend(Rise)", "Bend(Fall)"],
+                      pvals: ["Flat", "1000ms", "1000ms"], pnorm: [0.5, 1, 1] },
+  /* Filter の Common (v1.9.35)。6 行、"5:Env Release" は 13 文字 */
+  "common_filter_env":{ common_row: 1, edit_row: -1, edit_end: -1,
+                      pnames: ["Amt Curve", "FX Focus", "Env Amt", "Env Attack", "Env Release", "Env Smooth"],
+                      pvals: ["Exp 100", "LP20.0k", "-100%", "100ms", "3000ms", "100%"], pnorm: [0, 1, 0, 1, 1, 1] },
+  /* TapeStop の Common (v1.9.32)。"4:Release Echo" は 14 文字。値が 7 文字以下なので名前の列を広げて全部出す */
+  "common_relecho":{ common_row: 1, edit_row: -1, edit_end: -1,
+                      pnames: ["Amt Curve", "FX Focus", "Sync", "Release Echo"],
+                      pvals: ["Exp 100", "LP20.0k", "ON", "Off"], pnorm: [0, 1, 1, 0] },
+  "steppeek":     { seq_run: 1, seq_rec: 0, punch_rec: 0, step_peek: 17 },
+  "loop_rec":       { patch_mode: 1, loop_state: 1, loop_mix: 0.5 },
+  "loop_ready":     { patch_mode: 1, loop_state: 2, loop_mix: 0.8, loop_bars: 4 },
+  "sys_menu":       { sys_menu: 1, pnames: ["Seq Mode", "Punch-In Qntz"], pvals: ["Standard", "Off"] },
+  "sample_list":    { common_row: 1, list: { cur: 4, n: 20, first: 1, items: ["kick_01","kick_02","snare_a","snare_b","hat_closed","hat_open","clap"] } },
+  "sample_list_dir":{ common_row: 1, list: { cur: 2, n: 15, first: 0, items: ["kick_01","kicks/"," bd_808"," bd_909","hats/"," hh_closed_lon.._test","clap"] } },
+  "sys_menu_touch": { sys_menu: 1, pnames: ["Seq Mode", "Punch-In Qntz"], pvals: ["Standard", "Off"], touch: { knob: 2, value: "" } },
+  "loop_settings":  { loop_set: 1, loop_state: 2,
+                      pnames: ["Loop Len", "Mode", "Fade"],
+                      pvals: ["1bar", "Repitch", "10%"] },
+  "patch_toggle":   { patch_mode: 1, behaviour: 0 },
+  "patch_momentary":{ patch_mode: 1, behaviour: 1 },
+  "patch_rows":   { patch_mode: 1, mutes: [1,0,1,0],
+                    rows: [{fx:"DRY",mode:"send",start:-1,end:-1},
+                           {fx:"Tape Echo (Insert)",mode:"ins",start:0,end:7},
+                           {fx:"Euclid Sampler",mode:"osc",start:2,end:5},
+                           {fx:"-",mode:"send",start:-1,end:-1}] },
+  "help_main":    { help: 1, help_lang: 1 },
+  "help_main_en": { help: 1, help_lang: 0 },
+  "nudge_up":     { nudge: 8, seq_run: 1 },
+  "bpm_auto":     { bpm_auto: 1, bpm: 128.4 },
+  "swing_show":   { shift_key: 1, swing: 0.75 },
+  "help_bottom":  { help: 1, patch_mode: 1, help_scroll: 95 },
+  "help_scroll":  { help: 1, patch_mode: 1, help_scroll: 60 },
+  "help_scroll2": { help: 1, help_scroll: 45 },
+  "nudge_down":   { nudge: -8, seq_run: 1 },
+  "help_shift":   { shift: 1, help: 1 },
+  "seq_behaviour":{ seq_run: 1, patch_mode: 1, behaviour: 2, sel_patch: 5, patch: 2 },
+  "patch_thru":   { patch_mode: 1, patch_active: 0, behaviour: 0 },
+  "momentary":    { patch_mode: 1, patch_active: 0, behaviour: 1 },
+  "longfxnames":  { rows: [
+                      {fx:"Reverb (Insert)", mode:"send", start:-1, end:-1},
+                      {fx:"Delay (Send)", mode:"send", start:0, end:7},
+                      {fx:"BeatRepeat", mode:"send", start:-1, end:-1},
+                      {fx:"Saturator", mode:"send", start:2, end:6}],
+                    mutes: [0,1,0,1] },
+};
+/* failures は先頭 (ヘルプのスクロールバー検査の前) で宣言 */
+for (const [name, over] of Object.entries(scenarios)) {
+  variant = Object.assign({}, STATUS, over);
+  globalThis.__allow_bottom = !!over.__allow_bottom;
+  try {
+    globalThis.__overflow = [];
+    /* poll は 80ms おきにしか status を読まないので、それより長く待つ。
+     * 1ms だと status が更新されず、前の場面のまま「ok」になっていた。 */
+    for (let i = 0; i < 3; i++) { globalThis.tick(); await new Promise(r=>setTimeout(r,90)); }
+    if (globalThis.__overflow.length) {
+      console.log("FAIL " + name + ": 画面からはみ出し");
+      for (const o of globalThis.__overflow.slice(0, 3)) console.log("     " + o);
+      failures++;
+    } else {
+      console.log("ok   " + name);
+    }
+  } catch (e) {
+    /* 【重要】例外も失敗として数える。数えないと終了コードが 0 のまま通ってしまい、
+     * 「未定義の関数を呼んでいる」ような致命的な穴を見逃す
+     * (v1.7 で drawSampleList の定義漏れがすり抜け、実機でモジュールが落ちた)。 */
+    console.log("FAIL " + name + ": " + e.message + "\n     " + (e.stack||"").split("\n")[1]);
+    failures++;
+  }
+}
+/* v1.9.38: OSC 音量オフセットの表示。値が変わったら中央に 2 行 + 3 重の枠。はみ出さない
+ * v1.9.39: -16〜+6dB の全ての値で、枠と 2 行目 (「Volume Adjust: 」) の位置が動かない */
+{
+  const seen = [];
+  let allOk = true, detail = "";
+  for (let db = -16; db <= 6; db++) {
+    const want = "Volume Adjust: " + (db === 0 ? "0dB" : (db > 0 ? "+" + db + "dB" : db + "dB"));
+    variant = Object.assign({}, STATUS, { osc_vol: 0, osc_vol_seq: 100 });
+    for (let i = 0; i < 2; i++) { globalThis.tick(); await new Promise(r=>setTimeout(r,90)); }
+    variant = Object.assign({}, STATUS, { osc_vol: db, osc_vol_seq: 200 + db });
+    globalThis.__overflow = [];
+    for (let i = 0; i < 2; i++) { globalThis.tick(); await new Promise(r=>setTimeout(r,90)); }
+    globalThis.__prints = []; globalThis.__rects = []; globalThis.tick();
+    const l1 = globalThis.__prints.find(p => p[2] === "OSC / Sample");
+    const l2 = globalThis.__prints.find(p => p[2] === want);
+    const fr = globalThis.__rects.filter(r => r[4] === 1).pop();          /* 白い枠 */
+    if (!l1 || !l2 || !fr) { allOk = false; detail = `missing at ${db}dB`; break; }
+    const inside = l2[0] > fr[0] + 1 && l2[0] + globalThis.__tw_ink(l2[2]) < fr[0] + fr[2] - 1;
+    if (!inside || l2[1] <= l1[1] || globalThis.__overflow.length) { allOk = false; detail = `layout at ${db}dB`; }
+    seen.push({ db, frame: fr.slice(0, 4).join(","), l1x: l1[0], l2x: l2[0], y: l1[1] + "/" + l2[1] });
+  }
+  const frames = new Set(seen.map(v => v.frame)), l2xs = new Set(seen.map(v => v.l2x)), l1xs = new Set(seen.map(v => v.l1x));
+  const f = seen.length ? seen[0].frame.split(",").map(Number) : [0, 0, 0, 0];
+  const centre = f[0] + f[2] / 2;
+  const ok = allOk && seen.length === 23 && frames.size === 1 && l2xs.size === 1 && l1xs.size === 1 && Math.abs(centre - 64) <= 1;
+  console.log((ok ? "ok   " : "FAIL ") + `osc_vol_overlay fixed layout over -16..+6dB (${seen.length} values: white frame ${[...frames].join(" | ")} (centre x=${centre}), ` +
+              `"Volume Adjust:" x=${[...l2xs].join("/")}, "OSC / Sample" x=${[...l1xs].join("/")}, lines y=${seen.length ? seen[0].y : "?"}) ${detail}`);
+  if (!ok) failures++;
+}
+/* v1.9.42: ノブアサインのゲージ。使っているノブの数で 1〜4 本 (K5 → K8 の順)。寸法はユーザー承認のモックどおり */
+{
+  const cases = [
+    ["1 (K8)",        [8, 8, 8, 8], [[24, 100]], [[24, 102]], 8],
+    ["1 (K5 only)",   [5, 5, 5, 5], [[24, 100]], [[24, 102]], 8],
+    ["2 (K7/K8)",     [7, 8, 8, 7], [[23, 50], [74, 50]], null, 4],
+    ["3 (K5/K6/K8)",  [5, 6, 8, 8], [[20, 35], [56, 35], [92, 35]], null, 2],
+    ["4 (K5..K8)",    [8, 7, 6, 5], [[20, 26], [47, 26], [74, 26], [101, 26]], null, 2],
+  ];
+  const amts = [0.1, 0.5, 0.75, 0.3];
+  for (const [label, asg, wantMain, wantEdit, div] of cases) {
+    const used = [5, 6, 7, 8].filter(k => asg.includes(k));
+    for (const [scr, over, y, want] of [["main", {}, 8, wantMain], ["patch", { patch_mode: 1 }, 8, wantMain],
+                                         ["morph", { edit_row: 0, edit_end: 0, pnames: ["Cutoff"], pvals: ["1k"], pnorm: [0.5] }, 0, wantEdit || wantMain]]) {
+      variant = Object.assign({}, STATUS, over, { amts, kasg: asg, amask: 0, arec: 0, nudge: Math.random() });
+      /* Edit Mode のメイン画面は status が変わったときだけ描き直すので、描いた最後のフレームを使う */
+      let snapR = [], snapF = [], ovf = [];
+      for (let i = 0; i < 6; i++) {
+        globalThis.__rects = []; globalThis.__fills = []; globalThis.__overflow = [];
+        globalThis.tick();
+        if (globalThis.__rects.length) { snapR = globalThis.__rects; snapF = globalThis.__fills; ovf = globalThis.__overflow; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      globalThis.__rects = snapR; globalThis.__fills = snapF; globalThis.__overflow = ovf;
+      const frames = globalThis.__rects.filter(r => r[1] === y && r[3] === 7 && r[4] === 1).map(r => [r[0], r[2]]);
+      const ok = JSON.stringify(frames) === JSON.stringify(want) && frames.every(([x, w]) => x >= 20 && x + w <= 127) && globalThis.__overflow.length === 0;
+      /* 目盛り: 未塗り側の点 (色 1) だけ __fills に残る。各ゲージで、塗りの外にある目盛りの x が期待どおりか */
+      let divOk = true, marks = [];
+      frames.forEach(([x, w], i) => {
+        const inner = w - 2, fw = Math.round(inner * amts[used[i] - 5]);
+        for (let k = 1; k < div; k++) {
+          const dx = (div === 2 && inner % 2) ? (inner - 1) / 2 : Math.round(inner * k / div);
+          if (dx < fw) continue;
+          const hit = globalThis.__fills.some(f => f[0] === x + 1 + dx && f[1] === y + 1 && f[2] === 1 && f[3] === 1);
+          marks.push(x + 1 + dx); if (!hit) divOk = false;
+        }
+      });
+      console.log(((ok && divOk) ? "ok   " : "FAIL ") + `amt_gauges ${label} on ${scr}: frames ${JSON.stringify(frames)}, marks (div ${div}) at x=${marks.join(",")}`);
+      if (!(ok && divOk)) failures++;
+    }
+  }
+}
+/* v1.9.43: System Settings 6 項目 (y=14〜54、フッタなし)、値は 2 ドット左 (触れている行の枠 x=127 に重ならない)。
+ * Knob Assign / Looper Settings の値も同じ。Patch Mode は Looper を使っていないとき左下に "M: Manual" */
+{
+  const lastFrame = async (over) => {
+    variant = Object.assign({}, STATUS, over, { nudge: Math.random() });
+    let P = [], R = [], O = [];
+    for (let i = 0; i < 6; i++) {
+      globalThis.__prints = []; globalThis.__rects = []; globalThis.__overflow = [];
+      globalThis.tick();
+      if (globalThis.__prints.length) { P = globalThis.__prints; R = globalThis.__rects; O = globalThis.__overflow; }
+      await new Promise(r => setTimeout(r, 100));
+    }
+    return { P, R, O };
+  };
+  const names = ["Seq Mode", "Line In", "MIDI Clock Out", "MIDI Clock Delay", "Punch-In Quantize", "Automation Slew"];
+  const vals = ["DirectJump", "Off", "On", "+100ms", "1/16", "400%"];
+  let worst = 99, bad = [];
+  for (let k = 1; k <= 6; k++) {
+    const { P, R, O } = await lastFrame({ sys_menu: 1, pnames: names, pvals: vals, touch: { knob: k, value: "" } });
+    const box = R.find(r => r[0] === 0 && r[2] === 128 && r[3] === 11);
+    for (let i = 0; i < 6; i++) {
+      const n = P.find(p => p[2] === names[i]), v = P.find(p => p[2] === vals[i] && p[1] === (n ? n[1] : -1));
+      if (!n || !v) { bad.push(`row ${i} missing`); continue; }
+      const gap = v[0] - (n[0] + globalThis.__tw_ink(n[2]));
+      const vEnd = v[0] + globalThis.__tw_ink(v[2]) - 1;
+      worst = Math.min(worst, gap);
+      if (n[1] !== 14 + i * 8 || gap < 2 || vEnd > 125) bad.push(`row ${i}: y=${n[1]} gap=${gap} valueEnd=${vEnd}`);
+    }
+    if (!box || box[1] !== 14 + (k - 1) * 8 - 2 || box[1] + box[3] > 64) bad.push(`box for K${k}: ${JSON.stringify(box)}`);
+    if (P.some(p => p[2] === "any button: close")) bad.push("footer still drawn");
+    if (O.length) bad.push("overflow " + O.join("|"));
+  }
+  console.log((bad.length ? "FAIL " : "ok   ") + `sysmenu_layout: 6 rows at y=14..54, touch box inside the screen for K1..K6, no footer, name-to-value gap >= ${worst}px, values end by x=125` + (bad.length ? " " + bad.slice(0, 4).join("; ") : ""));
+  if (bad.length) failures++;
+  /* Knob Assign / Looper Settings の値の右端 */
+  {
+    const { P } = await lastFrame({ patch_mode: 1, ka: 0, ka_asg: [5, 6, 7, 8], amts: [0, 0, 0, 0], kasg: [8, 8, 8, 8],
+                                    pnames: ["1:Filter", "2:-", "3:-", "4:-"], pvals: ["K5", "K6", "K7", "K8"], touch: null });
+    const ends = ["K5", "K6", "K7", "K8"].map(t => { const v = P.find(p => p[2] === t); return v ? v[0] + globalThis.__tw_ink(t) - 1 : 999; });
+    const { P: P2 } = await lastFrame({ loop_set: 1, loop_state: 2, pnames: ["Loop Len", "Mode", "Fade"], pvals: ["8bar", "Stretch", "100%"], touch: null });
+    const ends2 = ["8bar", "Stretch", "100%"].map(t => { const v = P2.find(p => p[2] === t); return v ? v[0] + globalThis.__tw_ink(t) - 1 : 999; });
+    const ok = ends.every(e => e <= 125) && ends2.every(e => e <= 125);
+    console.log((ok ? "ok   " : "FAIL ") + `setting values 2px left: Knob Assign K5..K8 end at x=${ends.join("/")}, Looper Settings end at x=${ends2.join("/")} (frame at 127)`);
+    if (!ok) failures++;
+  }
+  /* Patch Mode の "M: Manual" */
+  {
+    const r0 = await lastFrame({ patch_mode: 1, loop_state: 0, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
+    const r2 = await lastFrame({ patch_mode: 1, loop_state: 2, loop_mix: 0.5, loop_bars: 4 });
+    const m0 = r0.P.find(p => p[2] === "M: Manual"), m2 = r2.P.find(p => p[2] === "M: Manual");
+    /* v1.9.44: 上の行 (4 行目) の下端から 1 ドット空ける */
+    const rows = r0.P.filter(p => /^[1-4]:/.test(p[2]));
+    const lastRowBottom = rows.length ? Math.max(...rows.map(p => p[1])) + 6 : -1;
+    const ok = m0 && m0[0] === 2 && m0[1] === 57 && m0[1] - lastRowBottom === 2 && !m2 && r0.O.length === 0 && !r0.O.length;
+    console.log((ok ? "ok   " : "FAIL ") + `patch_manual: "M: Manual" at (${m0 ? m0[0] + "," + m0[1] : "-"}) without a loop (row 4 ends at y=${lastRowBottom}, 1 dot gap), hidden while the Looper gauge is shown`);
+    if (!ok) failures++;
+  }
+}
+/* v1.9.44: 「N:…」の行はコロンの位置が揃う (Patch Mode の行・Knob Assign の行)。"1" だけ字幅が細いので 1 行目は +2 */
+{
+  const colonX = (p) => p[0] + globalThis.text_width(p[2].split(":")[0]);   /* ":" の左端 */
+  const check = async (over, label) => {
+    variant = Object.assign({}, STATUS, over, { nudge: Math.random() });
+    let P = [];
+    for (let i = 0; i < 6; i++) { globalThis.__prints = []; globalThis.tick(); if (globalThis.__prints.length) P = globalThis.__prints; await new Promise(r => setTimeout(r, 100)); }
+    const rows = P.filter(p => /^[1-4]:/.test(p[2])).sort((a, b) => a[1] - b[1]);
+    const xs = rows.map(p => p[0]), cs = rows.map(colonX);
+    const ok = rows.length === 4 && new Set(cs).size === 1 && xs[0] === 5 && xs[1] === 3 && xs[2] === 3 && xs[3] === 3;
+    console.log((ok ? "ok   " : "FAIL ") + `numbered_rows ${label}: x ${xs.join("/")}, colon at x=${cs.join("/")}`);
+    if (!ok) failures++;
+  };
+  await check({ patch_mode: 1 }, "Patch Mode");
+  await check({ patch_mode: 1, ka: 0, ka_asg: [5, 6, 7, 8], amts: [0, 0, 0, 0], kasg: [8, 8, 8, 8],
+                pnames: ["1:Filter", "2:TapeEcho(Insert)", "3:BeatRepeat", "4:-"], pvals: ["K5", "K6", "K7", "K8"], touch: null }, "Knob Assign");
+}
+/* v1.9.42: Knob Assign 画面 */
+{
+  variant = Object.assign({}, STATUS, { patch_mode: 1, ka: 4, ka_asg: [5, 6, 8, 8], amts: [0.2, 0.4, 0, 0.9], kasg: [8, 8, 8, 8],
+                                        pnames: ["1:Filter", "2:TapeEcho(Insert)", "3:BeatRepeat", "4:-"], pvals: ["K5", "K6", "K8", "K8"],
+                                        touch: { knob: 2, value: "" } });
+  for (let i = 0; i < 2; i++) { globalThis.tick(); await new Promise(r => setTimeout(r, 90)); }
+  globalThis.__prints = []; globalThis.__rects = []; globalThis.__overflow = []; globalThis.tick();
+  const P = globalThis.__prints;
+  const title = P.find(p => p[2] === "Knob Assign"), pno = P.find(p => p[2] === "P05");
+  const r2 = P.find(p => p[2] === "2:TapeEcho(Insert)"), v2 = P.find(p => p[2] === "K6");
+  const frames = globalThis.__rects.filter(r => r[1] === 0 && r[3] === 7).map(r => [r[0], r[2]]);
+  const touchRect = globalThis.__rects.some(r => r[0] === 0 && r[1] === 22 && r[2] === 128);
+  const gap = (r2 && v2) ? v2[0] - (r2[0] + globalThis.__tw_ink(r2[2])) : -1;
+  const ok = title && pno && r2 && v2 && gap >= 2 && JSON.stringify(frames) === JSON.stringify([[20, 35], [56, 35], [92, 35]]) && touchRect && globalThis.__overflow.length === 0;
+  console.log((ok ? "ok   " : "FAIL ") + `knob_assign screen: "P05" + gauges of the edited patch ${JSON.stringify(frames)}, longest FX name to "K6" gap ${gap}px, touch box on row 2`);
+  if (!ok) failures++;
+}
+/* v1.9.42: ノブの LED。パラメータは白 5 段 (Schwung と同じパレット番号)、FX Amount は 0% 青 → 50% 紫 → 100% 赤、記録ありは点滅 */
+{
+  const col = () => globalThis.__btncol || {};
+  const run = async (over) => { variant = Object.assign({}, STATUS, over); for (let i = 0; i < 4; i++) { globalThis.tick(); await new Promise(r => setTimeout(r, 100)); } };
+  await run({ edit_row: 0, edit_end: 0, pnames: ["A", "B", "C", "D", "E"], pvals: ["", "", "", "", ""], pnorm: [0, 0.3, 0.5, 0.85, 1],
+              amts: [0, 0.5, 1, 0.25], kasg: [5, 6, 7, 8], amask: 2 | 4 | 8, arec: 0 });
+  const c1 = col();
+  const param = [c1[71], c1[72], c1[73], c1[74], c1[75]], amt = [c1[76], c1[77], c1[78]];
+  const okP = JSON.stringify(param) === JSON.stringify([124, 123, 118, 120, 120]);
+  const okA = JSON.stringify(amt) === JSON.stringify([23, 127, 22]);
+  console.log((okP ? "ok   " : "FAIL ") + `knob_leds params (0 / 0.3 / 0.5 / 0.85 / 1) -> palette ${JSON.stringify(param)} (white ramp 124/123/118/122/120)`);
+  console.log((okA ? "ok   " : "FAIL ") + `knob_leds FX Amount K6 50% / K7 100% / K8 25% -> palette ${JSON.stringify(amt)} (23 purple / 127 red / 22 = 2nd of 7 from blue); K5 has a parameter -> ${c1[75]}`);
+  if (!okP) failures++; if (!okA) failures++;
+  /* 0% = 青 (125)、アサインの無いノブ・ぶつかるノブは消灯 */
+  await run({ amts: [0, 0, 0, 0], kasg: [8, 8, 8, 8], amask: 8, arec: 0 });
+  const c2 = col();
+  const ok0 = c2[78] === 125 && c2[75] === 0 && c2[76] === 0 && c2[77] === 0;
+  console.log((ok0 ? "ok   " : "FAIL ") + `knob_leds 0% -> ${c2[78]} (125 blue); unassigned K5..K7 -> ${c2[75]}/${c2[76]}/${c2[77]} (off)`);
+  if (!ok0) failures++;
+  /* 記録ありは点滅 (80ms): 1 秒のあいだに点灯と消灯の両方が出る */
+  variant = Object.assign({}, STATUS, { amts: [0, 0, 0, 1], kasg: [8, 8, 8, 8], amask: 8, arec: 8 });
+  const seen = new Set(); const t0 = Date.now();
+  while (Date.now() - t0 < 600) { globalThis.tick(); seen.add(col()[78]); await new Promise(r => setTimeout(r, 17)); }
+  const okB = seen.has(127) && seen.has(0);
+  console.log((okB ? "ok   " : "FAIL ") + `knob_leds automation recorded -> blinks between ${[...seen].join(" / ")}`);
+  if (!okB) failures++;
+}
+/* 1 秒で消える */
+{
+  await new Promise(r=>setTimeout(r,1100));
+  globalThis.__prints = []; globalThis.tick(); await new Promise(r=>setTimeout(r,90)); globalThis.__prints = []; globalThis.tick();
+  const gone = !globalThis.__prints.some(p => p[2] === "OSC / Sample");
+  console.log((gone ? "ok   " : "FAIL ") + "osc_vol_overlay disappears after 1 second");
+  if (!gone) failures++;
+}
+/* v1.9.32: "4:Release Echo" が切れずに描かれ、値と重ならない */
+{
+  variant = Object.assign({}, STATUS, { common_row: 1, edit_row: -1, edit_end: -1,
+    pnames: ["Amt Curve", "FX Focus", "Sync", "Release Echo"], pvals: ["Exp 100", "LP20.0k", "ON", "Off"], pnorm: [0, 1, 1, 0] });
+  for (let i = 0; i < 3; i++) { globalThis.tick(); await new Promise(r=>setTimeout(r,90)); }
+  globalThis.__prints = []; globalThis.tick();
+  const nm = globalThis.__prints.find(p => p[2] === "4:Release Echo");
+  const val = globalThis.__prints.find(p => p[2] === "LP20.0k");
+  const ok = nm && val && nm[0] + globalThis.__tw_ink(nm[2]) < val[0] && val[0] + globalThis.__tw_ink(val[2]) <= 128;
+  console.log((ok ? "ok   " : "FAIL ") + "common_relecho_name (\"4:Release Echo\" untruncated, value column x=" + (val ? val[0] : "?") + ")");
+  if (!ok) failures++;
+}
+/* モード名の白黒反転 (v1.9.15): Patch Mode の Behaviour が Punch-In / PunchInRec のときだけ、
+ * モード名の文字 + 周囲 1 ドットを白で塗り、文字を黒で描く。画面全体の反転 (v1.9.14) はしない */
+const invCases = [
+  ["patch_punchin",  { patch_mode: 1, behaviour: 1 }, "Punch-In"],
+  ["patch_punchrec", { patch_mode: 1, seq_run: 1, punch_rec: 1 }, "Punch-In Rec"],
+  ["patch_toggle",   { patch_mode: 1, behaviour: 0 }, null],
+  ["patch_steprec",  { patch_mode: 1, seq_run: 1, seq_rec: 1, behaviour: 1 }, null],
+  ["help_punchin",   { patch_mode: 1, behaviour: 1, help: 1 }, null],
+  ["edit_punchin",   { behaviour: 1, edit_row: 1, edit_end: 0, pnames:["Cutoff"], pvals:["1k"], pnorm:[0.5] }, null],
+];
+for (const [name, over, word] of invCases) {
+  variant = Object.assign({}, STATUS, over);
+  for (let i = 0; i < 3; i++) { globalThis.tick(); await new Promise(r=>setTimeout(r,90)); }
+  globalThis.__fills = []; globalThis.__prints = [];
+  globalThis.tick();
+  const black = globalThis.__prints.filter(p => p[3] === 0);
+  const full = globalThis.__fills.some(f => f[0] === 0 && f[1] === 0 && f[2] === 128 && f[3] === 64);
+  let ok;
+  if (word) {
+    /* 黒い文字 = モード名 (Punch-In Rec は "Punch-In" と "Rec" の 2 回)。位置は "Behaviour: " の実幅の直後 (v1.9.17) */
+    const parts = word === "Punch-In Rec" ? ["Punch-In", "Rec"] : [word];
+    const x0 = 2 + globalThis.text_width("Behaviour: ") - 4;
+    const last = black[black.length - 1];
+    const inkRight = last ? last[0] + globalThis.__tw_ink(last[2]) : 0;
+    const box = [x0 - 1, 16, inkRight - x0 + 2, 9];
+    ok = !full && black.length === parts.length && black.every((p, i) => p[2] === parts[i] && p[1] === 17) &&
+         black[0][0] === x0 && inkRight + 1 <= 128 &&
+         globalThis.__fills.some(f => f[0] === box[0] && f[1] === box[1] && f[2] === box[2] && f[3] === box[3]);
+  } else {
+    ok = !full && black.length === 0;
+  }
+  if (ok) console.log("ok   invert/" + name + (word ? ` ("${word}" black on a white box, 1px margin)` : " (no inverted text)"));
+  else { console.log("FAIL invert/" + name + ": fills=" + JSON.stringify(globalThis.__fills.slice(0,4)) + " black=" + JSON.stringify(black)); failures++; }
+}
+
+globalThis.onMidiMessageInternal && globalThis.onMidiMessageInternal([0x0b,0xB0,49,127]);
+globalThis.onUnload && globalThis.onUnload();
+console.log("btnLED calls:", globalThis.__btn, " padLED calls:", globalThis.__leds,
+            " backLED(help) lit:", globalThis.__backled);
+if (failures) { console.log(failures + " screen(s) failed"); process.exit(1); }

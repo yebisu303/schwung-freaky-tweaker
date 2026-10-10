@@ -1,0 +1,39 @@
+FX Select Manual
+
+Choose the FX to assign.
+
+FX are listed by category:
+Insert / Send / OSC /
+MIDI Tool, each sorted
+alphabetically.
+
+Insert processes the sound
+itself. Send layers the
+effect while keeping the dry
+sound. OSC makes sound
+regardless of the input.
+Insert FX in the slots after
+an OSC keep working on the
+OSC's tail after the patch
+turns off (the input goes
+dry at once; Trigger FX such
+as Roll stop).
+MIDI Tool makes no sound and
+sends MIDI notes and CCs to
+external gear.
+
+Choosing None removes the FX
+and its range setting.
+
+■ FX Select
+Turn the jog:
+  Selects an FX.
+Press the jog:
+  Assigns the FX to the slot.
+Press Track:
+  Also assigns it.
+Press any other button:
+  Cancels and goes back.
+
+Mute (M) button:
+  Opens/closes this manual.

@@ -1,0 +1,58 @@
+Morph Edit Manual
+
+Sets the parameters at the
+start and end points you set
+in Edit Mode.
+
+Between the start and end
+points, parameters morph
+according to these values.
+
+■ Morph Edit
+Turn Knobs 1-6:
+  Edits the parameters.
+  They match the order shown
+  on screen.
+  The row of the knob you
+  touch is outlined.
+Touch Knobs 1-6 and press
+Up (+) / Down (-):
+  Moves the value by one
+  unit. Hold to repeat.
+Up (+) / Down (-) without
+touching a knob:
+  Changes the OSC volume by
+  1dB.
+Turn Knob 8:
+  Moves FX Amount.
+  You can hear the sound
+  while editing.
+  (Knobs 5-7 assigned to FX
+    Amount edit a parameter
+    here when they have one)
+Hold Delete and
+touch Knobs 1-6:
+  Resets that parameter to
+  its default.
+
+■ Start and End
+Press the blue pad:
+  Edits the start point.
+Press the red pad:
+  Edits the end point.
+Hold Copy and press
+blue -> red (or red -> blue):
+  Copies the parameters
+  between start and end.
+
+Press the blinking pad:
+  Finishes editing and returns
+  to Edit Mode.
+Shift + Track:
+  Opens the Common parameter
+  screen.
+  (Fixed values not
+  shown here)
+
+Mute (M) button:
+  Opens/closes this manual.

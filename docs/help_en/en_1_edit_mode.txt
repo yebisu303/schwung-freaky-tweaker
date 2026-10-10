@@ -1,0 +1,131 @@
+Edit Mode Manual
+
+This is where you edit
+patches.
+
+Place an FX on each of the
+4 rows, then turn Knob 8
+(FX Amount) to change all of
+them at once.
+
+For each knob position you can
+set where the change starts
+and ends, and how far each
+parameter moves, so a single
+knob can create complex
+changes.
+
+■ Edit Mode (main screen)
+Turn Knob 8:
+  Moves FX Amount.
+  Every FX changes together
+  with this one knob.
+  (Per patch, the slots can
+    be split over Knobs 5-8:
+    Shift + pad in Patch
+    Mode -> Knob Assign)
+  FX Amount knob LEDs go
+  blue -> purple -> red.
+Press Up (+) / Down (-):
+  Changes the OSC (Sound
+  Generator) volume by 1dB.
+  (-16 to +6dB, for all
+  patches; back to 0dB at
+  startup)
+Touch Knobs 1-6:
+  Shows a cursor on the
+  matching parameter.
+Press Track:
+  Mutes the FX on that row.
+Hold Track:
+  Selects the FX for the row.
+  Turn the jog to choose,
+  press the jog to confirm.
+Hold Track and press two
+pads from left to right:
+  Sets the range, relative to
+  the Knob 8 position, where
+  the parameters change.
+  (left end=0%,
+  right end=100%)
+Press the blue/red pad:
+  Edits the start/end point
+  of the parameter change.
+  Use Knobs 1-6 to edit each
+  parameter.
+  Press again to finish.
+Hold Copy and press
+blue -> red (or red -> blue):
+  Copies the parameters
+  between start and end.
+Hold Copy, press a Track
+(or the blue/red pad), then
+press another row's Track
+(or any pad in that row):
+  Copies the FX with all its
+  settings to that row.
+Delete + Track
+(or the blue/red pad):
+  Clears the FX of that row.
+Shift + Track:
+  Opens the Common parameter
+  screen.
+  (FX Focus and fixed values)
+
+■ Tempo
+Turn the jog:
+  Changes the BPM.
+Turn the jog while pressing
+it:
+  Changes it in 0.1 steps.
+Tap the jog:
+  Sets the BPM from the
+  tapping interval.
+  (Tap Tempo)
+Hold the jog:
+  Toggles Auto mode, which
+  detects the BPM from the
+  input audio.
+Left/Right buttons:
+  Temporarily nudges the BPM.
+  (Returns when released)
+Shift + jog:
+  Changes the swing.
+  (50-75%)
+When external MIDI clock is
+received, the BPM follows it.
+
+■ Looper (built-in)
+Loop button:
+  Starts recording.
+  After Loop Length is
+  recorded, it switches to
+  loop playback.
+  While the sequencer is
+  playing, recording starts
+  at the next bar.
+Shift + Loop:
+  Opens Looper Settings.
+  (Loop Len / Mode / Fade)
+Delete + Loop:
+  Deletes the loop.
+Shift + Knob 1:
+  Crossfades between the dry
+  sound and the Looper.
+
+■ Other
+Shift + Mute:
+  Opens System Settings.
+  (Seq Mode / Line In /
+    MIDI Clock Out /
+    MIDI Clock Delay /
+    Punch-In Quantize /
+    Automation Slew)
+Session (≡) button:
+  Goes to Patch Mode.
+Mute (M) button:
+  Opens/closes this manual.
+Left/Right in the manual:
+  Switches the language.
+Shift + Vol touch + jog press:
+  Exits Freaky Tweaker.

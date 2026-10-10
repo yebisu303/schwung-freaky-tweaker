@@ -1,0 +1,163 @@
+Patch Mode (Seq stopped)
+Manual
+
+Select FX patches here.
+
+You can store up to 32
+patches and recall them any
+time just by pressing a pad.
+
+Arrange patches on the
+sequencer to build your own
+stutter/glitch effects.
+
+■ Patches
+Press a pad:
+  Applies the FX.
+Back button:
+  Switches how pads behave.
+  Toggle: each press = on/off
+  Punch-In: on while held
+  (Session lit = Toggle,
+    blinking = Punch-In)
+Hold pad A and press pad B:
+  Switches to B; releasing B
+  returns to A.
+Copy + pad:
+  Duplicates a patch.
+Delete + pad:
+  Deletes a patch.
+Hold a pad and
+turn Knobs 2/3/4:
+  Changes the pad color.
+  (red/green/blue)
+Turn Knob 1:
+  Crossfades between the dry
+  sound and the Looper.
+  (Only when a loop exists)
+Press Up (+) / Down (-):
+  Changes the OSC volume by
+  1dB.
+Shift + pad:
+  Opens Knob Assign for that
+  patch (FX on/off does not
+  change).
+  Knobs 1-4: the knob that
+    moves the FX Amount of
+    Slots 1-4 (Knobs 5-8,
+    default Knob 8)
+  Delete + touch Knobs 1-4:
+    back to Knob 8.
+  Shift + another pad:
+    switches the patch.
+  Other buttons: close.
+  Each knob's FX Amount is
+  shared by all patches.
+
+■ Sequencer
+Play button:
+  Starts playback.
+  While Move is playing, it
+  starts at Move's next bar.
+  (Play blinks while waiting;
+  press again to cancel)
+Rec button:
+  Enters step input mode.
+  While Rec is off, you
+  cannot edit or delete.
+Press Rec and Play together:
+  Starts the sequencer and
+  enters a mode that records
+  pad actions in real time.
+Press STEP:
+  Activates the effects in
+  the sequence only while
+  held.
+Hold STEP and press a pad:
+  Places the patch.
+Hold a pad and press STEP:
+  Also places the patch.
+Hold a STEP and press
+another STEP:
+  Extends the gate length.
+  (Can wrap from 16 to 1)
+With Rec on, hold STEP and
+turn an FX Amount knob:
+  Records a value for that
+  step's gate (parameter
+  lock). It holds for the
+  whole gate, then goes
+  back to the old value.
+  The live value does not
+  change. Holding
+  several STEPs writes to
+  all of them.
+  While held, that step's
+  patch plays with its
+  recorded values (preview).
+Press a STEP and release it
+quickly (within 200ms)
+without doing anything:
+  Deletes that step's gate
+  and knob records. A longer
+  hold does not delete.
+Delete + STEP:
+  Deletes that step.
+Shift + STEP:
+  Switches the pattern.
+Undo + STEP:
+  Plays that pattern once,
+  then returns to the
+  original pattern.
+Copy + STEP -> STEP:
+  Duplicates the pattern.
+Shift + Delete:
+  Deletes the selected
+  pattern.
+
+■ Looper
+Loop button:
+  Starts recording.
+Shift + Loop:
+  Opens Looper Settings.
+Delete + Loop:
+  Deletes the loop.
+
+■ Settings
+Shift + Mute:
+  Opens System Settings.
+  Seq Mode: switch patterns
+    after one cycle or now
+  Line In: mixes the audio
+    input into the module
+    (On/Off, default Off).
+    Leave it Off while
+    Move's input monitor is
+    on (it would sound twice).
+  MIDI Clock Out: sends MIDI
+    clock or not (On/Off).
+    Nothing is sent while
+    Move itself sends MIDI
+    clock.
+  MIDI Clock Delay: shifts
+    the MIDI clock it sends
+    by -100 to +100ms
+    (+ later, - earlier)
+  Punch-In Quantize: snaps
+    pad actions to the beat
+    during playback
+  Automation Slew: smooths
+    recorded FX Amount moves
+    (0-400%). From each step
+    head it moves to the new
+    value over this share of
+    one step.
+  Hold Delete and touch a
+    knob: puts that item
+    back to its default.
+
+Session (≡) button:
+  Returns to Edit Mode.
+
+Mute (M) button:
+  Opens/closes this manual.
