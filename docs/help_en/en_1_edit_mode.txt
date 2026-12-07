@@ -116,11 +116,12 @@ Shift + Knob 1:
 ■ Other
 Shift + Mute:
   Opens System Settings.
-  (Seq Mode / Line In /
-    MIDI Clock Out /
-    MIDI Clock Delay /
-    Punch-In Quantize /
-    Automation Slew)
+  (File / Audio / MIDI /
+    Sequencer. Patch banks
+    are loaded and saved
+    there. Press Mute on
+    that screen for its
+    manual.)
 Session (≡) button:
   Goes to Patch Mode.
 Mute (M) button:

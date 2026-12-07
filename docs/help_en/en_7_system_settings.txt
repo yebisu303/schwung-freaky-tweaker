@@ -1,0 +1,131 @@
+System Settings Manual
+
+Module-wide settings and
+patch bank management.
+
+■ Controls
+Turn the jog:
+  Selects an item.
+Press the jog:
+  Goes one level down.
+  On an item with a value it
+  starts editing (the value
+  is shown inverted). Turn to
+  change it, press again to
+  confirm.
+Back button:
+  Goes one level up. At the
+  top level it closes the
+  screen.
+Hold Delete and press the
+jog:
+  Puts that item back to its
+  default.
+Press any other button:
+  Closes the screen.
+
+■ File (patch banks)
+A bank holds 32 patches and
+16 sequences.
+Factory banks come with the
+module and cannot be
+changed. User banks are
+yours.
+Your edits are saved to the
+current bank automatically.
+
+Patch Bank Load:
+  Loads a bank. The current
+  bank is marked with *.
+  While the sequencer runs,
+  the bank changes at the
+  next bar ("Bank load
+  queued" is shown until
+  then).
+  Choosing a Factory bank
+  asks first. OK lets you
+  name it, saves it as a
+  User bank and loads that.
+Patch Bank Save:
+  Saves the current contents
+  to another bank.
+  <Save to New> makes a new
+  bank.
+  The bank you saved to
+  becomes the current bank.
+Patch Bank Rename:
+  Renames a User bank.
+Patch Bank Delete:
+  Deletes a User bank.
+  The current bank cannot be
+  deleted (load another bank
+  first).
+
+■ Entering a name
+The pads are the keys on
+screen (8 columns x 4 rows).
+Turn / press the jog:
+  Picks a key and enters it.
+Press a pad:
+  Enters that key.
+... (green):
+  Switches the characters
+  (abc / ABC / 123 /
+  symbols). Shift + jog does
+  the same.
+space (yellow): a space.
+<- (blue): deletes one
+  character.
+OK (red): confirms.
+Back button: cancels.
+A name has up to 20
+characters.
+
+■ Audio
+Line In:
+  Mixes the audio input into
+  the module (On/Off,
+  default On).
+  Turn it Off while Move's
+  input monitor is on (it
+  would sound twice).
+Line-In Gate:
+  A noise gate on the Line
+  In audio only. Press to
+  open a page of 4 items.
+  Threshold: closes sound
+    below it (Off, -60 to
+    0dB, default Off)
+  Attack: opening speed
+  Hold: time before it
+    starts to close
+  Release: closing speed
+
+■ MIDI
+MIDI Clock Out:
+  Sends MIDI clock or not
+  (On/Off).
+  Nothing is sent while Move
+  itself sends MIDI clock.
+MIDI Clock Delay:
+  Shifts the MIDI clock it
+  sends by -100 to +100ms
+  (+ later, - earlier).
+
+■ Sequencer
+Seq Mode:
+  Switches patterns after
+  one cycle (Standard) or at
+  once (DirectJump).
+Punch-In Quantize:
+  Snaps pad actions to the
+  beat during playback.
+Automation Slew:
+  Smooths recorded FX Amount
+  moves (0-400%). From each
+  step head it moves to the
+  new value over this share
+  of one step.
+
+Mute (M) button:
+  Opens/closes this manual.

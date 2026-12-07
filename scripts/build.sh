@@ -15,12 +15,12 @@
 set -e
 cd "$(dirname "$0")/.."
 
-SRCS="dsp/fxmorph.c dsp/subfx_registry.c dsp/subfx_filter.c dsp/subfx_bitcrush.c dsp/subfx_delay.c dsp/subfx_reverb.c dsp/subfx_tapestop.c dsp/subfx_roll.c dsp/subfx_mod.c dsp/subfx_eq3.c dsp/subfx_shimmer.c dsp/fdn.c dsp/focus.c dsp/pvoc.c dsp/tstretch.c dsp/looper.c dsp/subfx_flanger.c dsp/subfx_noise.c dsp/subfx_effgate.c dsp/subfx_rhythm.c dsp/subfx_warp.c dsp/subfx_tapeecho.c dsp/subfx_dubsiren.c dsp/subfx_codec.c dsp/subfx_euclidsampler.c dsp/subfx_pitchshift.c dsp/octaver.c dsp/subfx_particulizer.c dsp/subfx_midinote.c dsp/subfx_midicc.c dsp/subfx_midipc.c dsp/mapping.c dsp/clock.c dsp/autobpm.c dsp/patches.c dsp/seq.c dsp/leds.c dsp/palette_rgb.c"
+SRCS="dsp/fxmorph.c dsp/subfx_registry.c dsp/subfx_filter.c dsp/subfx_bitcrush.c dsp/subfx_delay.c dsp/subfx_reverb.c dsp/subfx_tapestop.c dsp/subfx_roll.c dsp/subfx_mod.c dsp/subfx_eq3.c dsp/subfx_shimmer.c dsp/fdn.c dsp/focus.c dsp/pvoc.c dsp/blur.c dsp/tstretch.c dsp/looper.c dsp/subfx_flanger.c dsp/subfx_noise.c dsp/subfx_effgate.c dsp/subfx_rhythm.c dsp/subfx_warp.c dsp/subfx_tapeecho.c dsp/subfx_dubsiren.c dsp/subfx_codec.c dsp/subfx_resynth.c dsp/subfx_euclidsampler.c dsp/subfx_pitchshift.c dsp/octaver.c dsp/subfx_particulizer.c dsp/subfx_midinote.c dsp/subfx_midicc.c dsp/subfx_midipc.c dsp/mapping.c dsp/clock.c dsp/autobpm.c dsp/patches.c dsp/bank.c dsp/seq.c dsp/leds.c dsp/palette_rgb.c"
 # FXM_GENERATOR_MODE=1 を渡すと、古いSchwung向けに generator(Line Inのみ)として
 # ビルドする。既定は end_of_chain FX (Move本体の音にもかかる)。
 : "${FXM_GENERATOR_MODE:=0}"
 # 【重要】-std=c99 と新しい glibc ヘッダの組み合わせで __isoc23_sscanf 等 (GLIBC_2.38) が
-# 要求されることがある。Move の glibc は 2.33 前後なので、-std=gnu99 で C23 の
+# 要求されることがある。Move の glibc は 2.35 (2026-12-04 に実機で確認) なので、-std=gnu99 で C23 の
 # リダイレクトを避ける。クロスビルド (Debian bookworm, glibc 2.36) でも同様。
 # -fno-math-errno: sqrtf などが errno を立てうる扱いだと、octaver.c の下げ方向のループが自動ベクトル化
 # されない (負荷が 2 倍以上)。数値結果は変わらず、errno を見ているコードも無い (v1.9.6)。
@@ -56,7 +56,9 @@ fi
 mkdir -p dist/freakytweaker
 "${CROSS_PREFIX}gcc" $CFLAGS -g -O3 -shared -fPIC $SRCS -o dist/freakytweaker/dsp.so -lm
 # 要求する glibc シンボルの最大バージョンを表示 (Move で dlopen できるかの目安。
-# 2.34 以上があると Move では起動しない: v0.78 の pthread で実際に起きた)
+# v0.78 では pthread (GLIBC_2.34) を要求した版が起動しなかった。2026-12-04 に確認した Move 本体の
+# glibc は 2.35 で、この記録と合わない (当時のファームが古かったか、原因が別だったかは不明)。
+# 古いファームでも動くよう、これまでどおり 2.29 以下に保つこと: stat / pthread は使わない)
 if command -v "${CROSS_PREFIX}nm" >/dev/null 2>&1; then
     echo "glibc symbols required by dsp.so:"
     "${CROSS_PREFIX}nm" -D dist/freakytweaker/dsp.so | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -3
@@ -81,6 +83,14 @@ mkdir -p dist/freakytweaker/samples
     cp "$f" "../dist/freakytweaker/samples/$f"
 done )
 chmod -R a+rX dist/freakytweaker/samples
+# Factory バンク (v1.10.0〜)。モジュールは <module_dir>/banks/Factory を読む (読み取り専用。初回シード元は Factory01)。
+# 【重要】banks/User は絶対に同梱しない: tarball に入れると、更新のたびにユーザーのバンクを上書きしてしまう
+# (ユーザーのバンクはモジュールの外 /data/UserData/UserLibrary_base/Schwung/FreakyTweaker/banks/User にある)。
+# 前回のビルドの残りも消してから、Factory だけをコピーする
+rm -rf dist/freakytweaker/banks
+mkdir -p dist/freakytweaker/banks
+if [ -d banks/Factory ]; then cp -r banks/Factory dist/freakytweaker/banks/; fi
+chmod -R a+rX dist/freakytweaker/banks
 chmod +x dist/freakytweaker/dsp.so
 chmod a+r dist/freakytweaker/module.json dist/freakytweaker/ui.js
 chmod a+rx dist/freakytweaker/img

@@ -1,0 +1,42 @@
+# Freaky Tweaker patch 32
+version 3
+used 1
+modified 1
+color 0 0 255
+row 0
+  fx tapestop
+  range 0 7
+  p speed 0.487932 0.995336
+  c sync 1.000000
+  p sync 1.000000 1.000000
+  p trigger 1.000000 1.000000
+  c curve 0.000000
+  p curve 0.000000 0.000000
+  p out_gain 0.500000 0.500000
+  c rel_echo 0.000000
+  p rel_echo 0.000000 0.000000
+row 1
+  fx filter
+  range 0 7
+  p cutoff 0.102129 0.102129
+  p reso 0.000000 0.000000
+  p type 1.000000 1.000000
+  p drive 0.000000 0.000000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c env_amt 0.500000
+  p env_amt 0.500000 0.500000
+  c env_atk 0.010000
+  p env_atk 0.010000 0.010000
+  c env_rel 0.083333
+  p env_rel 0.083333 0.083333
+  c env_sm 0.100000
+  p env_sm 0.100000 0.100000
+row 2
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000
+row 3
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000

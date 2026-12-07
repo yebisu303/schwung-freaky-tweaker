@@ -79,7 +79,9 @@ let failures = 0;
   const H = {};
   for (const m of src.matchAll(/"help_([a-z]+)_(en|ja)\.png",\s*h:\s*(\d+)/g)) H[m[1] + ":" + m[2]] = +m[3];
   const KINDS = { main: {}, fxsel: { fxsel_row: 1, fxsel_idx: 3 }, morph: { edit_row: 1, edit_end: 0 }, common: { common_row: 1 },
-                  patch: { patch_mode: 1, seq_run: 0 }, playing: { patch_mode: 1, seq_run: 1 } };
+                  patch: { patch_mode: 1, seq_run: 0 }, playing: { patch_mode: 1, seq_run: 1 },
+                  /* v1.10.0: System Settings を開いているときはその説明 (下に Common 画面が残っていても) */
+                  system: { sys_menu: 1, sys: [0, 0, 0, 0], common_row: 1, pnames: ["File", "Audio", "MIDI", "Sequencer"], pvals: ["", "", "", ""] } };
   const saveImg = globalThis.draw_image;
   let imgCalls = [];
   globalThis.draw_image = (path, x, y, w, v) => { imgCalls.push([path, x, y]); return path.indexOf("splash") < 0 ? 1 : 0; };
@@ -101,7 +103,7 @@ let failures = 0;
       }
     }
   }
-  console.log((bad.length === 0 ? "ok   " : "FAIL ") + `help_scrollbar: 12 images x 5 positions (${n} cases) -> x=127, 1x8, top y=0 / bottom y=56 / middle y=28` +
+  console.log((bad.length === 0 ? "ok   " : "FAIL ") + `help_scrollbar: 14 images x 5 positions (${n} cases) -> x=127, 1x8, top y=0 / bottom y=56 / middle y=28` +
               (bad.length ? "\n     " + bad.slice(0, 5).join("\n     ") : ""));
   if (bad.length) failures++;
   /* スクロール量が下限を一瞬超えても、バーは画面内 (y=61) に留まる */
@@ -189,10 +191,17 @@ const scenarios = {
   "steppeek":     { seq_run: 1, seq_rec: 0, punch_rec: 0, step_peek: 17 },
   "loop_rec":       { patch_mode: 1, loop_state: 1, loop_mix: 0.5 },
   "loop_ready":     { patch_mode: 1, loop_state: 2, loop_mix: 0.8, loop_bars: 4 },
-  "sys_menu":       { sys_menu: 1, pnames: ["Seq Mode", "Punch-In Qntz"], pvals: ["Standard", "Off"] },
+  "sys_menu":       { sys_menu: 1, sys: [0, 0, 0, 0], pnames: ["File", "Audio", "MIDI", "Sequencer"], pvals: ["", "", "", ""] },
   "sample_list":    { common_row: 1, list: { cur: 4, n: 20, first: 1, items: ["kick_01","kick_02","snare_a","snare_b","hat_closed","hat_open","clap"] } },
   "sample_list_dir":{ common_row: 1, list: { cur: 2, n: 15, first: 0, items: ["kick_01","kicks/"," bd_808"," bd_909","hats/"," hh_closed_lon.._test","clap"] } },
-  "sys_menu_touch": { sys_menu: 1, pnames: ["Seq Mode", "Punch-In Qntz"], pvals: ["Standard", "Off"], touch: { knob: 2, value: "" } },
+  "sys_bank_list":  { sys_menu: 1, sys: [2, 0, 3, 0], list: { cur: 3, n: 4, sel: 5, title: "Patch Bank Load", items: ["Factory/", "  Factory01", "User/", "  Alpha", "  Beta", " *User20261202"] } },
+  "sys_dlg_confirm":{ sys_menu: 1, sys: [2, 0, 0, 0], list: { cur: 0, n: 1, sel: 1, title: "Patch Bank Load", items: ["Factory/", "  Factory01"] },
+                      dlg: { t: 1, sel: 1, msg: ["This bank is", "Protected. Save as", "a User bank?"] } },
+  "sys_dlg_notice": { sys_menu: 1, sys: [2, 0, 0, 0], list: { cur: 0, n: 1, sel: 1, title: "Patch Bank Delete", items: ["User/", " *MyBank"] },
+                      dlg: { t: 2, sel: 0, msg: ["Load another bank", "first.", ""] } },
+  "sys_naming":     { sys_menu: 1, sys: [2, 0, 0, 0], name: { t: "Save to New", s: "MyBank", pg: 0, lbl: "abc", k: "abcdefghijklmnopqrstuvwxyz", cur: 12 } },
+  "bank_queued":    { patch_mode: 1, seq_run: 1, bank_q: 1 },
+  "sys_menu_items": { sys_menu: 1, sys: [1, 3, 1, 1], pnames: ["Seq Mode", "Punch-In Quantize", "Automation Slew"], pvals: ["Standard", "Off", "0%"] },
   "loop_settings":  { loop_set: 1, loop_state: 2,
                       pnames: ["Loop Len", "Mode", "Fade"],
                       pvals: ["1bar", "Repitch", "10%"] },
@@ -323,35 +332,175 @@ for (const [name, over] of Object.entries(scenarios)) {
 {
   const lastFrame = async (over) => {
     variant = Object.assign({}, STATUS, over, { nudge: Math.random() });
-    let P = [], R = [], O = [];
+    let P = [], R = [], O = [], F = [];
     for (let i = 0; i < 6; i++) {
-      globalThis.__prints = []; globalThis.__rects = []; globalThis.__overflow = [];
+      globalThis.__prints = []; globalThis.__rects = []; globalThis.__overflow = []; globalThis.__fills = [];
       globalThis.tick();
-      if (globalThis.__prints.length) { P = globalThis.__prints; R = globalThis.__rects; O = globalThis.__overflow; }
+      if (globalThis.__prints.length) { P = globalThis.__prints; R = globalThis.__rects; O = globalThis.__overflow; F = globalThis.__fills; }
       await new Promise(r => setTimeout(r, 100));
     }
-    return { P, R, O };
+    return { P, R, O, F };
   };
-  const names = ["Seq Mode", "Line In", "MIDI Clock Out", "MIDI Clock Delay", "Punch-In Quantize", "Automation Slew"];
-  const vals = ["DirectJump", "Off", "On", "+100ms", "1/16", "400%"];
-  let worst = 99, bad = [];
-  for (let k = 1; k <= 6; k++) {
-    const { P, R, O } = await lastFrame({ sys_menu: 1, pnames: names, pvals: vals, touch: { knob: k, value: "" } });
-    const box = R.find(r => r[0] === 0 && r[2] === 128 && r[3] === 11);
-    for (let i = 0; i < 6; i++) {
-      const n = P.find(p => p[2] === names[i]), v = P.find(p => p[2] === vals[i] && p[1] === (n ? n[1] : -1));
-      if (!n || !v) { bad.push(`row ${i} missing`); continue; }
+  /* v1.10.0 Phase 2: System Settings は 2 階層。行は y=14 から 8 ドットおき、カーソルの行に枠 (0, y-2, 128, 11)、
+   * 値の編集中は値だけ白黒反転 (文字 + 周囲 1 ドット)。ノブに触れても枠は出ない (ノブでの操作は廃止) */
+  const cats = ["File", "Audio", "MIDI", "Sequencer"];
+  const levels = [
+    { title: "System Settings", cat: 0, lv: 0, names: cats, vals: ["", "", "", ""] },
+    { title: "File", cat: 0, lv: 1, names: ["Patch Bank Load", "Patch Bank Save", "Patch Bank Rename", "Patch Bank Delete"], vals: ["", "", "", ""] },
+    { title: "Audio", cat: 1, lv: 1, names: ["Line In", "Line-In Gate"], vals: ["On", "Off"] },
+    { title: "Line-In Gate", cat: 1, lv: 1, sub: 1, names: ["Threshold", "Attack", "Hold", "Release"], vals: ["-60.0dB", "100.0ms", "500ms", "1000ms"] },   /* Audio > Noise Gate (v1.11.0) */
+    { title: "MIDI", cat: 2, lv: 1, names: ["MIDI Clock Out", "MIDI Clock Delay"], vals: ["On", "+100ms"] },
+    { title: "Sequencer", cat: 3, lv: 1, names: ["Seq Mode", "Punch-In Quantize", "Automation Slew"], vals: ["DirectJump", "1/16", "400%"] },
+  ];
+  let worst = 99, bad = [], shots = 0;
+  for (const L of levels) for (let cur = 0; cur < L.names.length; cur++) for (const edit of (L.lv === 1 && L.vals[cur] ? [0, 1] : [0])) {
+    const { P, R, O, F } = await lastFrame({ sys_menu: 1, sys: [L.lv, L.cat, cur, edit, L.sub | 0], pnames: L.names, pvals: L.vals, touch: { knob: 2, value: "" } });
+    shots++;
+    const tag = `${L.title}[${cur}]${edit ? " edit" : ""}`;
+    if (!P.some(p => p[0] === 2 && p[1] === 0 && p[2] === L.title)) bad.push(`${tag}: title`);
+    for (let i = 0; i < L.names.length; i++) {
+      const n = P.find(p => p[2] === L.names[i] && p[1] === 14 + i * 8 && p[0] === 2);
+      if (!n) { bad.push(`${tag}: row ${i} missing`); continue; }
+      if (!L.vals[i]) continue;
+      const v = P.find(p => p[2] === L.vals[i] && p[1] === n[1]);
+      if (!v) { bad.push(`${tag}: value ${i} missing`); continue; }
       const gap = v[0] - (n[0] + globalThis.__tw_ink(n[2]));
       const vEnd = v[0] + globalThis.__tw_ink(v[2]) - 1;
       worst = Math.min(worst, gap);
-      if (n[1] !== 14 + i * 8 || gap < 2 || vEnd > 125) bad.push(`row ${i}: y=${n[1]} gap=${gap} valueEnd=${vEnd}`);
+      if (gap < 4 || vEnd > 125) bad.push(`${tag}: row ${i} gap=${gap} valueEnd=${vEnd}`);
+      /* 反転するのは、編集中のカーソル行の値だけ */
+      const inv = !!(i === cur && edit);
+      const box = F.find(f => f[0] === v[0] - 1 && f[1] === v[1] - 1 && f[2] === globalThis.__tw_ink(v[2]) + 2 && f[3] === 9);
+      if (inv !== (v[3] === 0) || inv !== !!box) bad.push(`${tag}: row ${i} invert=${v[3] === 0}/${!!box} want ${inv}`);
+      if (box && box[0] + box[2] > 127) bad.push(`${tag}: inverted box reaches x=${box[0] + box[2] - 1}`);
     }
-    if (!box || box[1] !== 14 + (k - 1) * 8 - 2 || box[1] + box[3] > 64) bad.push(`box for K${k}: ${JSON.stringify(box)}`);
-    if (P.some(p => p[2] === "any button: close")) bad.push("footer still drawn");
-    if (O.length) bad.push("overflow " + O.join("|"));
+    const boxes = R.filter(r => r[0] === 0 && r[2] === 128 && r[3] === 11);
+    if (boxes.length !== 1 || boxes[0][1] !== 14 + cur * 8 - 2 || boxes[0][1] + boxes[0][3] > 64) bad.push(`${tag}: cursor box ${JSON.stringify(boxes)}`);
+    if (F.some(f => f[2] * f[3] > 60 * 9)) bad.push(`${tag}: a large white area`);
+    if (O.length) bad.push(`${tag}: overflow ` + O.join("|"));
   }
-  console.log((bad.length ? "FAIL " : "ok   ") + `sysmenu_layout: 6 rows at y=14..54, touch box inside the screen for K1..K6, no footer, name-to-value gap >= ${worst}px, values end by x=125` + (bad.length ? " " + bad.slice(0, 4).join("; ") : ""));
+  console.log((bad.length ? "FAIL " : "ok   ") + `sysmenu_layout: ${shots} screens (top + 4 categories, every cursor row, value editing) - rows from y=14, one cursor box per screen, only the edited value is inverted, name-to-value gap >= ${worst}px, values end by x=125` + (bad.length ? " " + bad.slice(0, 5).join("; ") : ""));
   if (bad.length) failures++;
+  /* v1.10.0 Phase 3: バンク一覧 / 確認ダイアログ / 通知 / "Bank load queued" */
+  {
+    const bad2 = [];
+    const list = { cur: 3, n: 4, sel: 5, title: "Patch Bank Load", items: ["Factory/", "  Factory01", "User/", "  Alpha", "  Beta", " *User20261202"] };
+    let r = await lastFrame({ sys_menu: 1, sys: [2, 0, 3, 0], list });
+    if (!r.P.some(p => p[0] === 2 && p[1] === 0 && p[2] === "Patch Bank Load")) bad2.push("list title");
+    list.items.forEach((t, i) => { if (!r.P.some(p => p[2] === t && p[1] === 9 + i * 8)) bad2.push("list row " + i); });
+    const lb = r.R.filter(q => q[0] === 0 && q[2] === 128 && q[3] === 9);
+    if (lb.length !== 1 || lb[0][1] !== 9 + 5 * 8 - 1) bad2.push("list cursor " + JSON.stringify(lb));
+    if (r.O.length) bad2.push("list overflow " + r.O.join("|"));
+    /* いちばん長い行 (字下げ 2 + 20 文字の名前。W は最も幅の広い文字) も画面に収まる */
+    r = await lastFrame({ sys_menu: 1, sys: [2, 0, 0, 0], list: { cur: 0, n: 1, sel: 1, title: "Patch Bank Rename", items: ["User/", " *WWWWWWWWWWWWWWWWWWW"] } });
+    if (r.O.length) bad2.push("long name overflow " + r.O.join("|"));
+    /* 確認ダイアログ: 3 行 + Cancel / OK。選んでいる方だけ反転。箱は画面の中、白い面は小さい */
+    const boxOf = (R) => R.filter(q => q[4] === 1 && q[2] < 128 && q[3] > 15).pop();
+    for (const sel of [0, 1]) {
+      r = await lastFrame({ sys_menu: 1, sys: [2, 0, 0, 0], list, dlg: { t: 1, sel, msg: ["This bank is", "Protected. Save as", "a User bank?"] } });
+      const box = boxOf(r.R);
+      const c = r.P.filter(p => p[2] === "Cancel").pop(), o = r.P.filter(p => p[2] === "OK").pop();
+      if (!box || box[0] < 0 || box[1] < 0 || box[0] + box[2] > 128 || box[1] + box[3] > 64) bad2.push(`confirm box ${JSON.stringify(box)}`);
+      if (!c || !o || (c[3] === 0) !== (sel === 0) || (o[3] === 0) !== (sel === 1)) bad2.push(`confirm sel=${sel}: Cancel ${c && c[3]} OK ${o && o[3]}`);
+      for (const t of ["This bank is", "Protected. Save as", "a User bank?"]) {
+        const m = r.P.filter(p => p[2] === t).pop();
+        if (!m || !box || m[0] < box[0] + 3 || m[0] + globalThis.__tw_ink(t) > box[0] + box[2] - 3 || m[1] < box[1] + 3) bad2.push(`confirm line "${t}" ${JSON.stringify(m)}`);
+      }
+      if (o && box && o[1] + 7 > box[1] + box[3] - 3) bad2.push("confirm buttons below the box");
+      if (r.F.some(f => f[2] * f[3] > 60 * 9)) bad2.push("confirm: a large white area");
+      if (r.O.length) bad2.push("confirm overflow " + r.O.join("|"));
+    }
+    /* 通知: OK だけ。名前 19 文字 + "?" の最長の行でも箱が画面に収まる */
+    r = await lastFrame({ sys_menu: 1, sys: [2, 0, 0, 0], list, dlg: { t: 2, sel: 0, msg: ["Load another bank", "first.", ""] } });
+    if (r.P.some(p => p[2] === "Cancel") || !r.P.some(p => p[2] === "OK" && p[3] === 0) || !boxOf(r.R)) bad2.push("notice");
+    r = await lastFrame({ sys_menu: 1, sys: [2, 0, 0, 0], list, dlg: { t: 1, sel: 0, msg: ["Overwrite", "WWWWWWWWWWWWWWWWWWW?", ""] } });
+    { const box = boxOf(r.R); if (!box || box[0] < 0 || box[0] + box[2] > 128 || r.O.length) bad2.push(`long name dialog ${JSON.stringify(box)} ${r.O.join("|")}`); }
+    /* "Bank load queued": System Settings を閉じていても中央に出る。待ちが消えたら出ない */
+    r = await lastFrame({ patch_mode: 1, seq_run: 1, bank_q: 1, sys_menu: 0 });
+    { const box = r.R.filter(q => q[4] === 1 && q[2] < 128 && q[3] === 13).pop(), m = r.P.filter(p => p[2] === "Bank load queued").pop();
+      if (!m || !box || Math.abs((box[0] + box[2] / 2) - 64) > 1 || Math.abs((box[1] + box[3] / 2) - 32) > 1) bad2.push(`queued ${JSON.stringify(box)} ${JSON.stringify(m)}`); }
+    r = await lastFrame({ patch_mode: 1, seq_run: 1, bank_q: 0, sys_menu: 0 });
+    if (r.P.some(p => p[2] === "Bank load queued")) bad2.push("queued still shown");
+    /* 完了メッセージ: 同じ箱 (高さ 13、中央)。4 種類とも。System Settings の上にも出る */
+    for (const t of ["Bank Loaded!", "Bank Saved!", "Bank Renamed!", "Bank Deleted!"]) for (const over of [{ patch_mode: 1, sys_menu: 0 }, { sys_menu: 1, sys: [1, 0, 0, 0], pnames: ["Patch Bank Load"], pvals: [""] }]) {
+      r = await lastFrame(Object.assign({ bank_done: t }, over));
+      const box = r.R.filter(q => q[4] === 1 && q[2] < 128 && q[3] === 13).pop(), m = r.P.filter(p => p[2] === t).pop();
+      if (!m || !box || Math.abs((box[0] + box[2] / 2) - 64) > 1 || Math.abs((box[1] + box[3] / 2) - 32) > 1 || m[0] < box[0] + 3 || r.O.length) bad2.push(`done "${t}" ${JSON.stringify(box)}`);
+    }
+    console.log((bad2.length ? "FAIL " : "ok   ") + "bank_screens: bank list (title, headings, cursor, 20-character name), confirm dialog (3 lines, Cancel / OK, only the chosen one inverted, inside the screen), notice, \"Bank load queued\" and the four \"Bank ...!\" messages centred" + (bad2.length ? " " + bad2.slice(0, 5).join("; ") : ""));
+    if (bad2.length) failures++;
+  }
+  /* v1.10.0 Phase 4: 命名画面。見出し / ページ名 / 名前 + "_" / 8×4 のグリッド (1 セル 16×11)。カーソルのセルだけ白黒反転、space は実線の枠 */
+  {
+    const bad3 = [];
+    const pages = [["abc", "abcdefghijklmnopqrstuvwxyz"], ["ABC", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"], ["123", "0123456789                "], ["#+=", "-_.()[]{}+=&%$#@!~^',;    "]];
+    const rowY = [20, 31, 42, 53];
+    let shots = 0;
+    for (const [lbl, k] of pages) for (const cur of [0, 9, 25, 26, 27, 30, 31]) {
+      const name = "WWWWWWWWWWWWWWWWWWWW";                         /* 20 文字、最も幅の広い文字 */
+      const r = await lastFrame({ sys_menu: 1, sys: [2, 0, 0, 0], name: { t: "Save to New", s: name, pg: 0, lbl, k, cur } });
+      shots++;
+      const tag = `${lbl}/cur${cur}`;
+      if (!r.P.some(p => p[0] === 2 && p[1] === 0 && p[2] === "Save to New")) bad3.push(`${tag}: title`);
+      const pl = r.P.find(p => p[2] === lbl && p[1] === 0);
+      if (!pl || pl[0] + globalThis.__tw_ink(lbl) > 127) bad3.push(`${tag}: page label ${JSON.stringify(pl)}`);
+      if (!r.P.some(p => p[0] === 2 && p[1] === 9 && p[2] === name + "_")) bad3.push(`${tag}: name line`);
+      /* 文字のセル: 中央寄せ、空のセルは描かない */
+      for (let i = 0; i < 26; i++) {
+        const c = k.charAt(i), x0 = (i % 8) * 16, y = rowY[i >> 3];
+        const hit = r.P.filter(p => p[1] === y && p[0] >= x0 && p[0] < x0 + 16 && p[2].length === 1);
+        if (c === " ") { if (hit.length) bad3.push(`${tag}: empty cell ${i} drawn`); continue; }
+        const pp = hit.find(p => p[2] === c);
+        if (!pp) { bad3.push(`${tag}: cell ${i} "${c}" missing`); continue; }
+        const ink = globalThis.__tw_ink(c);
+        if (pp[0] !== x0 + Math.floor((16 - ink) / 2)) bad3.push(`${tag}: cell ${i} not centred x=${pp[0]}`);
+        const inv = (i === cur && c !== " ");
+        if ((pp[3] === 0) !== inv) bad3.push(`${tag}: cell ${i} colour ${pp[3]}`);
+        if (inv && !r.F.some(f => f[0] === x0 && f[1] === y - 2 && f[2] === 16 && f[3] === 11)) bad3.push(`${tag}: cell ${i} box`);
+      }
+      /* 最下段の固定セル */
+      const fixed = [[26, "...", 32, 16], [27, "space", 48, 48], [30, "<-", 96, 16], [31, "OK", 112, 16]];
+      for (const [ci, label, x0, w] of fixed) {
+        const pp = r.P.find(p => p[2] === label && p[1] === 53);
+        if (!pp || pp[0] !== x0 + Math.floor((w - globalThis.__tw_ink(label)) / 2)) { bad3.push(`${tag}: "${label}" ${JSON.stringify(pp)}`); continue; }
+        if ((pp[3] === 0) !== (ci === cur)) bad3.push(`${tag}: "${label}" colour`);
+        if (ci === cur && !r.F.some(f => f[0] === x0 && f[1] === 51 && f[2] === w && f[3] === 11)) bad3.push(`${tag}: "${label}" box`);
+      }
+      const outline = r.R.some(q => q[0] === 48 && q[1] === 51 && q[2] === 48 && q[3] === 11 && q[4] === 1);
+      if (outline !== (cur !== 27)) bad3.push(`${tag}: space outline ${outline}`);
+      const inverted = r.P.filter(p => p[3] === 0).length;
+      const expectInv = (cur < 26 && k.charAt(cur) === " ") ? 0 : 1;
+      if (inverted !== expectInv) bad3.push(`${tag}: ${inverted} inverted cells`);
+      if (r.F.some(f => f[1] + f[3] > 64 || f[0] + f[2] > 128 || f[2] * f[3] > 48 * 11)) bad3.push(`${tag}: a fill outside the screen or too large`);
+      if (r.O.length) bad3.push(`${tag}: overflow ` + r.O.join("|"));
+    }
+    console.log((bad3.length ? "FAIL " : "ok   ") + `naming_screen: ${shots} screens (4 pages x 7 cursor cells) - title, page label, 20-character name, centred characters, empty cells blank, only the cursor cell inverted, solid space outline, nothing off-screen` + (bad3.length ? " " + bad3.slice(0, 6).join("; ") : ""));
+    if (bad3.length) failures++;
+  }
+  /* v1.10.0 Phase 6: "!Not saved!" (SPEC §7)。Factory バンクを読み取り専用で開いている間、最下段に右寄せ ("M: Manual" と同じ行)。
+   * 出す: Edit Mode (行を編集していない) / Patch Mode (Looper 未使用)。出さない: 行を編集中 / Looper 使用中 / 読み取り専用でないとき */
+  {
+    const bad4 = [], T = "!Not saved!";
+    const cases = [
+      ["edit mode", { bank_ro: 1 }, 1],
+      ["patch mode", { bank_ro: 1, patch_mode: 1, loop_state: 0 }, 1],
+      ["editing a row", { bank_ro: 1, edit_row: 1, edit_end: 0, pnames: ["Cutoff"], pvals: ["1k"], pnorm: [0.5] }, 0],
+      ["looper in use", { bank_ro: 1, patch_mode: 1, loop_state: 2, loop_mix: 0.5, loop_bars: 4 }, 0],
+      ["writable bank (edit)", { bank_ro: 0 }, 0],
+      ["writable bank (patch)", { patch_mode: 1, loop_state: 0 }, 0],
+    ];
+    for (const [name, over, want] of cases) {
+      const r = await lastFrame(Object.assign({ sys_menu: 0, edit_row: -1, loop_state: 0, patch_mode: 0, bank_ro: 0 }, over));
+      const ns = r.P.filter(p => p[2] === T), mm = r.P.find(p => p[2] === "M: Manual");
+      if (ns.length !== want) { bad4.push(`${name}: drawn ${ns.length} time(s)`); continue; }
+      if (!want) continue;
+      const end = ns[0][0] + globalThis.__tw_ink(T);
+      if (!mm || ns[0][1] !== 57 || end !== 127 || ns[0][0] <= mm[0] + globalThis.__tw_ink("M: Manual") + 4) bad4.push(`${name}: at ${JSON.stringify(ns[0])}, M: Manual ${JSON.stringify(mm)}`);
+      if (r.O.length) bad4.push(`${name}: overflow ` + r.O.join("|"));
+    }
+    console.log((bad4.length ? "FAIL " : "ok   ") + "not_saved: \"!Not saved!\" right-aligned at y=57 in Edit Mode and Patch Mode; not while editing a row, with the Looper in use, or on a writable bank" + (bad4.length ? " " + bad4.join("; ") : ""));
+    if (bad4.length) failures++;
+  }
   /* Knob Assign / Looper Settings の値の右端 */
   {
     const { P } = await lastFrame({ patch_mode: 1, ka: 0, ka_asg: [5, 6, 7, 8], amts: [0, 0, 0, 0], kasg: [8, 8, 8, 8],

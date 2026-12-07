@@ -6,7 +6,7 @@
  * ・GATE LENGTH: 1ステップ押下で長さ1。A押しながらBで A..B へ伸長(循環あり)。
  * ・SWING: 偶数番目の16分を後ろへずらす (50% = ストレート 〜 75%)。
  * ・クロック: 外部MIDIクロック優先、無ければ Ableton Link / 内部BPM。
- * ・保存: <module_dir>/sequences/NN.txt に 1シーケンス1ファイル。
+ * ・保存: <バンクのフォルダ>/sequences/NN.txt に 1シーケンス1ファイル (v1.10.0〜。bank.h)。
  *   パッチと同じくテキスト形式で、他の人と個別に共有できる。
  */
 #ifndef FXM_SEQ_H
@@ -56,11 +56,15 @@ typedef struct {
 
 typedef struct {
     seq_pattern_t pat[SEQ_COUNT];
-    char dir[512];           /* <module_dir>/sequences */
-    char legacy_path[512];   /* <module_dir>/sequences.dat */
+    char dir[512];           /* <bank_dir>/sequences */
+    char legacy_path[512];   /* <bank_dir>/sequences.dat */
+    int readonly;            /* 1 = 読み取り専用 (Factory バンク)。seq_store_save は何も書かずに 0 を返す (v1.10.0) */
 } seq_store_t;
 
-void seq_store_init(seq_store_t *s, const char *module_dir);
+/* bank_dir = バンクのフォルダ (その下の sequences/ を使う) */
+void seq_store_init(seq_store_t *s, const char *bank_dir);
+/* 中身 (pat[]) はそのままに、保存先だけを別のバンクのフォルダへ向ける (v1.10.0) */
+void seq_store_set_dir(seq_store_t *s, const char *bank_dir);
 int  seq_store_load(seq_store_t *s);
 int  seq_store_save(const seq_store_t *s);
 

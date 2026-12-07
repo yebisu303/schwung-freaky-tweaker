@@ -47,6 +47,7 @@
 #include "mapping.h"
 #include "clock.h"
 #include "patches.h"
+#include "bank.h"
 #include "leds.h"
 #include "seq.h"
 #include "autobpm.h"
@@ -115,10 +116,62 @@ typedef struct {
 
 typedef enum { SW_IDLE = 0, SW_FADE_OUT, SW_SWAP, SW_FADE_IN } switch_state_t;
 
+/* バンクのロードの置き場 (v1.10.0 Phase 3、SPEC §9)。ロードは 2 段階:
+ *   1. UI スレッド (status) で、次のバンクのファイルをここへ読み、FX のプールも確保しておく
+ *   2. オーディオスレッドで、止まっていれば次のブロック、走行中なら次の小節の頭で m->store / m->seq と入れ替える
+ * 入れ替えた後は、ここに前のバンクが残る。前のバンクの未保存ぶんを UI スレッドで書いてから捨てる */
+typedef struct {
+    fxm_store_t store, tmp_store;
+    seq_store_t seq, tmp_seq;
+    fxm_bank_ref_t ref;                 /* store / seq がどのバンクか */
+    char dir[FXM_BANK_DIR_LEN];
+    unsigned char old_dirty[FXM_N_PATCHES];   /* 入れ替え後: 前のバンクでまだ書いていないパッチ */
+    int old_seq_dirty;
+    int done_msg;                       /* 入れ替えたときに出す完了メッセージ (BMSG_*) */
+    int import_failed;                  /* 1 = user/ のサンプルの取り込みに失敗したものがある ("Sample load err!" を出す) */
+} bank_stage_t;
+
 typedef struct {
     const host_api_v1_t *host;
     int sr, fpb;
     char module_dir[400];
+
+    /* --- Patch Bank (v1.10.0)。パッチ 32 個 + シーケンス 16 パターンをバンク (フォルダ) 単位で持つ。bank.h ---
+     * store / seq はこのバンクのフォルダを指す。settings.txt は従来どおり <module_dir> に置き、
+     * `bank <root>/<name>` で今のバンクを覚える */
+    fxm_bank_roots_t bank_roots;
+    int  bank_root;                     /* FXM_BANK_FACTORY / FXM_BANK_USER / FXM_BANK_NONE (何も開けていない) */
+    char bank_name[FXM_BANK_NAME_LEN];
+    char bank_dir[FXM_BANK_DIR_LEN];    /* バンクのフォルダ */
+    int  bank_ro;                       /* 1 = 読み取り専用 (Factory、または何も開けていない)。保存しない */
+    int  bank_boot;                     /* 起動時にどう決まったか (FXM_BANK_BOOT_*)。診断用 */
+    /* ロード (Phase 3) */
+    bank_stage_t *bank_stage;           /* 置き場 (最初のロードで確保し、使い回す) */
+    int  bank_next_ready;               /* 1 = 次のバンクを読み終えた。オーディオスレッドの入れ替え待ち */
+    int  bank_queued;                   /* 1 = 走行中なので次の小節の頭を待っている (画面に "Bank load queued") */
+    int  bank_old_flush;                /* 1 = 入れ替え済み。置き場に残った前のバンクの未保存ぶんを書く */
+    int  bank_rec_dirty;                /* 1 = settings.txt の `bank` を書き直す (UI スレッドで) */
+    /* 完了メッセージ "Bank Loaded!" など (ユーザー指定 2026-12-03)。"Bank load queued" と同じ箱で BANK_MSG_MS だけ出す。
+     * 出ている間にボタン / パッドを押したら消す (そのボタンの動作は普通に行う) */
+    int  bank_msg;                      /* BMSG_* (0 = なし) */
+    double bank_msg_until;              /* 消す時刻 (サンプル) */
+    /* --- サンプルの 3 ルート (Phase 5、SPEC §8) ---
+     * Sample を選び直したパッチが保存されるとき、選んだのが user/ のサンプルなら <bank>/samples/ へコピーして参照を bank/ に書き換える。
+     * コピーと一覧の読み直しは UI スレッド、パッチの値 (一覧の中の位置) の付け替えはオーディオスレッド (smp_remap_rt) */
+    unsigned char smp_touched[FXM_N_PATCHES];   /* Sample を選び直した行 (bit = 行)。保存のときに見て消す */
+    int  smp_remap_req;                 /* 1 = NEXT の一覧が出来た。オーディオスレッドで値を付け替えて CUR にする */
+    int  smp_ov_patch;                  /* 付け替えのとき user/ → bank/ に書き換えるパッチ (-1 = なし) */
+    int  smp_ov_rows;                   /* その行 (bit) */
+    int  smp_ov_all;                    /* 1 = 全パッチの user/ を、bank/ に同じものがあれば書き換える (別のバンクへの Save) */
+    int  smp_point_req;                 /* 1 = 付け替えと同時に、開いているバンクを smp_point_ref へ付け替える (別のバンクへの Save) */
+    fxm_bank_ref_t smp_point_ref;
+    int  save_phase;                    /* 別のバンクへの Save の 2 段階目待ち (1 = 付け替え待ち → 終わったらファイルを書く) */
+    int  bank_swap_count;               /* 入れ替えた回数 (テスト / 診断用) */
+    double bank_swap_at;                /* 最後に入れ替えた時刻 (サンプル)。診断用 */
+    /* UI スレッド (status) で実行する要求。ファイル I/O はここでしか行わない */
+    int  bank_req;                      /* BREQ_* */
+    fxm_bank_ref_t bank_req_ref;        /* 対象のバンク */
+    char bank_req_name[FXM_BANK_NAME_LEN];   /* 新しい名前 (Save to New / Rename / Factory からのコピー) */
 
     /* patch store + current working patch */
     fxm_store_t store;
@@ -214,8 +267,42 @@ typedef struct {
     /* Looper (FX ではなく本体の固定機能)。パッチやシーケンスとは独立して動く。 */
     looper_t looper;
     int looper_settings;   /* Looper Settings 画面を開いているか */
-    /* System Menu (Shift + STEP2) */
+    int ls_shift;          /* Looper Settings を Shift で閉じ、その Shift がまだ押されている (v1.10.0: 続く Mute で System Settings) */
+    /* System Settings (Shift + Mute)。v1.10.0 Phase 2 で 2 階層 + ジョグ操作に (SPEC §4) */
     int sys_menu;          /* 開いているか */
+    int sys_level;         /* 0 = 最上段 (File / Audio / MIDI / Sequencer) / 1 = その中の項目 */
+    int sys_cat;           /* 最上段のカーソル (0..3)。閉じても覚えている */
+    int sys_cur[4];        /* カテゴリごとの項目カーソル。閉じても覚えている */
+    int sys_edit;          /* 1 = 値を編集中 (ジョグ = 値の変更。画面では値を白黒反転) */
+    /* Audio > Noise Gate (v1.11.0): Line In の音だけにかけるノイズゲート。Audio の一覧で押し込むと、もう 1 階層下の
+     * ページ (Threshold / Attack / Hold / Release) に入る。処理は非表示の FX「NoiseGate」(subfx_mod.c) をそのまま使う */
+    int sys_sub;           /* 1 = Noise Gate のページにいる (sys_level は 1 のまま) */
+    int sys_sub_cur;       /* そのページのカーソル (0..3)。閉じても覚えている */
+    int ng_thr_k;          /* Threshold: 0 = Off (ゲートを通さない) / 1..601 = -60.0〜0.0dB (0.1dB 刻み) */
+    int ng_atk_k, ng_hold_k, ng_rel_k;   /* Attack / Hold / Release: 0..200 段 (norm = 段 / 200) */
+    void *ng_fx;           /* ゲートのインスタンス (subfx "gate") */
+    float ngL[MAX_FRAMES], ngR[MAX_FRAMES];
+    /* --- File 配下 (Phase 3、SPEC §5): 階層 2 = バンク一覧。その上に確認ダイアログ / 通知が重なる --- */
+    int sys_list_kind;     /* 一覧を開いた動作 (SYS_FILE_LOAD / SAVE / RENAME / DELETE) */
+    int sys_list_n;        /* 行の数 (見出しは含まない) */
+    int sys_list_cur;      /* カーソル */
+    struct { int is_new; fxm_bank_ref_t ref; } sys_list_row[FXM_BANK_MAX + 1];   /* is_new = "<Save to New>" */
+    int dlg_type;          /* 0 = なし / 1 = 確認 (Cancel / OK) / 2 = 通知 */
+    int dlg_sel;           /* 確認: 0 = Cancel / 1 = OK */
+    int dlg_act;           /* OK で何をするか (DACT_*) */
+    char dlg_msg[3][24];
+    fxm_bank_ref_t dlg_ref;                 /* 対象のバンク */
+    char dlg_name[FXM_BANK_NAME_LEN];       /* 新しい名前 */
+    int name_for;          /* 名前の入力待ち: 0 = なし / NAME_FOR_* */
+    fxm_bank_ref_t name_ref;
+    /* --- 命名画面 (Phase 4、SPEC §6): 8 列 × 4 行 = 32 セル。パッドと 1 対 1 --- */
+    int  name_active;      /* 1 = 命名画面を出している */
+    char name_buf[FXM_BANK_NAME_MAX + 1];
+    int  name_len;
+    int  name_page;        /* 0 = a-z / 1 = A-Z / 2 = 0-9 / 3 = 記号 */
+    int  name_cur;         /* カーソルのセル (0..31。space は 27) */
+    int  name_commit_req;  /* 1 = OK が押された。確定の処理 (同名の確認 = opendir) は UI スレッドで行う */
+    knob_t sys_jog;        /* 値の編集中のジョグの加速用 (ノブと同じ計算) */
     int seq_mode_direct;   /* パターン切替: 0 = Standard (1 周してから) / 1 = Direct Jump (即時) */
     /* 手動パンチインのクォンタイズ。
      * 0 = Off / 1 = 1/16 / 2 = 1/8 / 3 = 1/4 / 4 = 1/2 / 5 = 1bar */
@@ -356,7 +443,7 @@ typedef struct {
     int   clock_out;           /* 実際に送出するか = clock_out_req && clock_out_user && !move_clock_out (clock_out_update) */
     int   clock_out_req;       /* ui.js の SEQ_CLOCK_OUT (追従モードかどうかはこちらで決める) */
     int   clock_out_user;      /* System Settings の MIDI Clock Out (v1.9.27、既定 On) */
-    /* Line In の合流 (v1.9.31 で System Settings の項目として復活。既定 Off)。
+    /* Line In の合流 (v1.9.31 で System Settings の項目として復活。既定は v1.11.0 から On、それまでは Off)。
      * line_in_user = System Settings の Line In、line_in_ok = ui.js が送るケーブル検出 (未接続時は内蔵マイクなので混ぜない) */
     int   line_in_user;
     int   line_in_ok;
@@ -516,14 +603,42 @@ static void pool_destroy_all(fxm_t *m) {
 }
 
 static void apply_mapped_params(fxm_t *m);
+static int row_list_slot(const fxm_row_t *rw);
 static seq_pattern_t *seq_current(fxm_t *m);
 static float fxm_effective_bpm(fxm_t *m, int *synced);
 static int seq_owns_transport(fxm_t *m);
 static int effective_behaviour(fxm_t *m);
 static void midi_tool_send(void *ctx, uint8_t status, uint8_t d1, uint8_t d2);
 /* Punch-In Quantize の刻みを STEP 数で返す (1 STEP = 1/16)。0 = Off */
+/* --- Audio > Noise Gate (v1.11.0、ユーザー仕様) ---
+ * Line In の音だけにかける (Move 内部の音にはかけない)。Threshold を一番下まで回すと Off = ゲートを通さない (既定)。
+ * 範囲と既定値は非表示の FX「NoiseGate」と同じ: Threshold -60.0〜0.0dB / Attack 0.1〜100ms (0.2ms) /
+ * Hold 0〜500ms (100ms) / Release 1〜1000ms (16ms)。全バンク共通で settings.txt に保存する */
+#define NG_THR_MAX 601
+#define NG_K_MAX   200
+#define NG_ATK_DEF 20      /* 0.1 * 1000^0.1 = 0.2ms */
+#define NG_HOLD_DEF 40     /* 500 * 0.2 = 100ms */
+#define NG_REL_DEF 80      /* 1000^0.4 = 15.8ms → 表示 16ms */
+static void ng_apply(fxm_t *m) {
+    const subfx_class_t *c = subfx_find("gate");
+    if (!c || !m->ng_fx) return;
+    c->set_param(m->ng_fx, 0, m->ng_thr_k > 0 ? (float)(m->ng_thr_k - 1) / 600.f : 0.f);
+    c->set_param(m->ng_fx, 1, (float)m->ng_atk_k / (float)NG_K_MAX);
+    c->set_param(m->ng_fx, 2, (float)m->ng_hold_k / (float)NG_K_MAX);
+    c->set_param(m->ng_fx, 3, (float)m->ng_rel_k / (float)NG_K_MAX);
+}
+static void ng_format(const fxm_t *m, int which, char *buf, size_t n) {
+    const subfx_class_t *c = subfx_find("gate");
+    buf[0] = 0;
+    if (which == 0 && m->ng_thr_k <= 0) { snprintf(buf, n, "Off"); return; }
+    if (!c) return;
+    float v = which == 0 ? (float)(m->ng_thr_k - 1) / 600.f
+            : (float)(which == 1 ? m->ng_atk_k : which == 2 ? m->ng_hold_k : m->ng_rel_k) / (float)NG_K_MAX;
+    c->format_value(m->ng_fx, which, v, buf, (int)n);
+}
+
 /* --- System Settings の保存 ---
- * <module_dir>/settings.txt に 1 行 1 項目で書く。
+ * <module_dir>/settings.txt に 1 行 1 項目で書く (バンクの外。どのバンクでも共通)。
  * 数が少なく、起動時に 1 度読むだけなので、素直なテキストにしている。 */
 static void sys_settings_path(const fxm_t *m, char *buf, size_t n) {
     snprintf(buf, n, "%s/settings.txt", m->module_dir);
@@ -539,6 +654,30 @@ static void sys_settings_save(const fxm_t *m) {
     fprintf(f, "clock_out %d\n", m->clock_out_user);
     fprintf(f, "line_in %d\n", m->line_in_user);
     fprintf(f, "auto_slew %d\n", m->slew_k);
+    fprintf(f, "bpm_auto %d\n", m->bpm_auto);
+    fprintf(f, "ng_thresh %d\nng_attack %d\nng_hold %d\nng_release %d\n", m->ng_thr_k, m->ng_atk_k, m->ng_hold_k, m->ng_rel_k);   /* Noise Gate (Line In)。`bank` より前 */
+    /* ↑ bpm_auto = v1.11.0: BPM の int / auto を覚える (ユーザー仕様。既定は auto) */
+    /* 今のバンク (v1.10.0)。`bank <root>/<name>`。名前は空白を含みうるので行末までが値。
+     * **必ず最後に書く**: v1.9.51 までの読み込みは「語 + 整数」の組が崩れた所で読むのをやめるので、
+     * 旧版へ戻したときに、この行より前の項目は今までどおり読める */
+    if (m->bank_root == FXM_BANK_FACTORY || m->bank_root == FXM_BANK_USER)
+        fprintf(f, "bank %s/%s\n", fxm_bank_root_name(m->bank_root), m->bank_name);
+    fclose(f);
+}
+/* settings.txt の `bank` の値を読む ("" = 記録なし)。起動時、パッチを読む前に 1 度だけ呼ぶ */
+static void sys_settings_read_bank(const fxm_t *m, char *out, size_t n) {
+    out[0] = 0;
+    char path[600];
+    sys_settings_path(m, path, sizeof(path));
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, "bank ", 5)) continue;
+        size_t L = strlen(line);
+        while (L > 5 && (line[L - 1] == '\n' || line[L - 1] == '\r')) line[--L] = 0;
+        snprintf(out, n, "%s", line + 5);
+    }
     fclose(f);
 }
 static void sys_settings_load(fxm_t *m) {
@@ -546,14 +685,22 @@ static void sys_settings_load(fxm_t *m) {
     sys_settings_path(m, path, sizeof(path));
     FILE *f = fopen(path, "r");
     if (!f) return;
-    char key[64]; int val;
-    while (fscanf(f, "%63s %d", key, &val) == 2) {
+    char line[256], key[64]; int val;
+    /* 1 行 1 項目 (v1.10.0 で行単位の読み込みに。`bank` の行は値が整数でないので sys_settings_read_bank が読む) */
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "bank ", 5)) continue;
+        if (sscanf(line, "%63s %d", key, &val) != 2) continue;
         if (!strcmp(key, "seq_mode"))            m->seq_mode_direct = val ? 1 : 0;
         else if (!strcmp(key, "punch_quantize")) m->punch_quantize = (val < 0) ? 0 : (val > 5 ? 5 : val);
         else if (!strcmp(key, "clock_delay"))    m->clock_delay_ms = (val < -100) ? -100 : (val > 100 ? 100 : val);
         else if (!strcmp(key, "clock_out"))      m->clock_out_user = val ? 1 : 0;
         else if (!strcmp(key, "line_in"))        m->line_in_user = val ? 1 : 0;
         else if (!strcmp(key, "auto_slew"))      m->slew_k = (val < 0) ? 0 : (val > 200 ? 200 : val);
+        else if (!strcmp(key, "bpm_auto"))       m->bpm_auto = val ? 1 : 0;
+        else if (!strcmp(key, "ng_thresh"))      m->ng_thr_k = (val < 0) ? 0 : (val > NG_THR_MAX ? NG_THR_MAX : val);
+        else if (!strcmp(key, "ng_attack"))      m->ng_atk_k = (val < 0) ? 0 : (val > NG_K_MAX ? NG_K_MAX : val);
+        else if (!strcmp(key, "ng_hold"))        m->ng_hold_k = (val < 0) ? 0 : (val > NG_K_MAX ? NG_K_MAX : val);
+        else if (!strcmp(key, "ng_release"))     m->ng_rel_k = (val < 0) ? 0 : (val > NG_K_MAX ? NG_K_MAX : val);
     }
     fclose(f);
 }
@@ -966,6 +1113,15 @@ static void mark_modified(fxm_t *m) {
     p->modified = 1;
     p->used = 1;
     m->dirty = 1;
+    /* 編集したパッチに保存の印 (v1.10.0)。走行中は「鳴っているパッチ (cur_patch)」と「編集しているパッチ」が別になりうるが、
+     * save_now はカレントパッチにしか印を付けない。印だけ付けておき、書くのは今までどおり save_now の後のアイドル時 */
+    int ti = edit_target_index(m);
+    if (ti >= 0 && ti < FXM_N_PATCHES) m->save_dirty[ti] = 1;
+    /* 自動保存 (ユーザー指定 2026-12-04): どの編集も、最後の操作から SAVE_IDLE_MS (1.5 秒) 後に書く。
+     * 以前は、保存を要求するのは Morph 編集の解除や FX の確定など一部の操作だけで、Common の編集などは
+     * 次のきっかけ (パッチ / バンクの切り替え、終了) まで書かれなかった。書くのは今までどおり UI スレッドで 1 回に 1 ファイル */
+    m->save_pending = 1;
+    m->save_req_time = now_samples(m);
 }
 
 /* 作業中の内容をストアへ確定する。
@@ -1001,8 +1157,10 @@ static void save_now(fxm_t *m) {
  * ここで即座に書き込むと、シムの実装によっては get_param がオーディオと排他になり、
  * パッド操作のたびに約 34ms のドロップアウトが起きる (実機録音で確認: 波形が 34.4ms 先へ飛ぶ)。
  * そのため「最後の保存要求から 1.5 秒以上、操作が無い」ときだけ書く。 */
+static int smp_import_for_save(fxm_t *m, int p);
 static void save_pending_flush(fxm_t *m) {
     if (!m->save_pending) return;
+    if (m->smp_remap_req || m->save_phase) return;     /* サンプルの取り込み / 別のバンクへの Save の途中 (オーディオスレッド待ち) */
     double now = now_samples(m);
     if (now - m->save_req_time < ms_to_samples(m, SAVE_IDLE_MS)) return;
     store_writeback(m);
@@ -1015,6 +1173,8 @@ static void save_pending_flush(fxm_t *m) {
     int wrote = 0;
     for (int i = 0; i < FXM_N_PATCHES && !wrote; i++) {
         if (!m->save_dirty[i]) continue;
+        /* Phase 5: 選び直したサンプルが user/ のものなら、先にバンクへ取り込む。取り込んだら書き込みは次の回 (参照が bank/ に替わってから) */
+        if (smp_import_for_save(m, i)) return;
         fxm_store_save_one(&m->store, i);
         m->save_dirty[i] = 0;
         wrote = 1;
@@ -1231,6 +1391,9 @@ static void handle_pad_press(fxm_t *m, int note) {
                 engine_apply_patch(m);
             }
             m->dirty = 1;
+            /* 【v1.10.0 で修正】消したパッチそのものに保存の印を付ける。save_now はカレントパッチにしか印を付けないので、
+             * カレント以外を消してもファイルが書かれず、バンクを読み直すと消したはずのパッチが戻っていた (実機報告) */
+            m->save_dirty[p] = 1;
             save_now(m);
             m->leds_dirty = 1;
             return;
@@ -1252,6 +1415,7 @@ static void handle_pad_press(fxm_t *m, int note) {
                     engine_apply_patch(m);
                 }
                 m->dirty = 1;
+                m->save_dirty[p] = 1;      /* 貼り付け先に保存の印 (v1.10.0 で修正。上の Delete + パッドと同じ理由) */
                 save_now(m);
                 m->copy_src_patch = -1;
                 m->leds_dirty = 1;
@@ -1756,6 +1920,7 @@ static void fxm_check_longpress(fxm_t *m) {
         if (now - m->jog_down_time >= ms_to_samples(m, JOG_LONGPRESS_MS)) {
             m->jog_longpress_done = 1;
             m->bpm_auto = !m->bpm_auto;
+            m->bank_rec_dirty = 1;      /* settings.txt へ (書くのは UI スレッドの bank_pending_flush) */
             m->leds_dirty = 1;
         }
     }
@@ -1826,7 +1991,7 @@ static int knob_used_mask(const fxm_patch_t *p) {
 /* いまの画面がノブ k (0..7) を自分の項目に使っているか */
 static int knob_screen_owns(const fxm_t *m, int k) {
     if (m->help_open) return k < 7;                      /* K1〜K7 = スクロール */
-    if (m->sys_menu) return k <= 5;                      /* K1〜K6 = 設定 (v1.9.43 で 6 項目) */
+    /* System Settings はジョグだけで操作する (v1.10.0 Phase 2)。ノブは使わない = FX Amount のノブはそのまま効く */
     if (m->looper_settings) return k <= 2;               /* K1〜K3 */
     if (m->ka_patch >= 0) return k <= 3;                 /* K1〜K4 = Slot1〜4 のアサイン */
     if (k >= 7) return 0;
@@ -1944,6 +2109,238 @@ static void handle_knob_cc(fxm_t *m, int knob /*0..7*/, int value) {
 /* ノブ 1 回ぶんの操作 (delta ノッチ、加速 acc)。
  * v1.9.9 で handle_knob_cc から切り出した。「ノブに触れて + / − ボタン」は
  * ここを delta = ±1・acc = 1 (加速なし) で呼ぶので、ノブを回したときと全く同じ経路を通る。 */
+
+/* ---- System Settings の項目 (v1.10.0 Phase 2、SPEC §4) --------------------------------
+ * 2 階層: 最上段 = カテゴリ、その下 = 項目。ジョグ回転 = 移動 / 値の変更、ジョグ押し込み = 決定 / 値編集の開始・確定、
+ * Back = 1 階層戻る (最上段で閉じる)、Delete + ジョグ押し込み = その項目を既定値へ。
+ * 各項目の値の動き方は v1.9.51 までのノブと同じ (sys_item_turn は旧 handle_knob_delta の System Menu の分岐そのまま)。 */
+/* File 配下 (Phase 3): UI スレッドで実行する要求 / ダイアログの OK で行う動作 / 名前の入力待ちの理由 */
+enum { BREQ_NONE = 0, BREQ_SCAN, BREQ_LOAD, BREQ_SAVE, BREQ_RENAME, BREQ_DELETE, BREQ_COPY_LOAD };
+enum { DACT_NONE = 0, DACT_FACTORY, DACT_SAVE, DACT_RENAME, DACT_DELETE, DACT_COPY_LOAD };
+enum { NAME_FOR_NONE = 0, NAME_FOR_SAVE_NEW, NAME_FOR_RENAME, NAME_FOR_FACTORY_COPY };
+/* 完了メッセージ */
+enum { BMSG_NONE = 0, BMSG_LOADED, BMSG_SAVED, BMSG_RENAMED, BMSG_DELETED, BMSG_SMP_ERR };
+#define BANK_MSG_MS 1000.0
+enum { SYS_SEQ_MODE = 0, SYS_LINE_IN, SYS_CLOCK_OUT, SYS_CLOCK_DELAY, SYS_PUNCH_Q, SYS_SLEW,
+       SYS_FILE_LOAD, SYS_FILE_SAVE, SYS_FILE_RENAME, SYS_FILE_DELETE,
+       SYS_NOISE_GATE,                                  /* Audio の行。押し込むと下のページへ (値は Threshold を表示するだけ) */
+       SYS_NG_THR, SYS_NG_ATK, SYS_NG_HOLD, SYS_NG_REL }; /* Noise Gate のページの 4 項目 */
+#define SYS_NG_N 4
+#define SYS_N_CATS 4
+typedef struct { const char *name; int n; int items[4]; } sys_cat_t;
+static const sys_cat_t SYS_CATS[SYS_N_CATS] = {
+    { "File",      4, { SYS_FILE_LOAD, SYS_FILE_SAVE, SYS_FILE_RENAME, SYS_FILE_DELETE } },
+    { "Audio",     2, { SYS_LINE_IN, SYS_NOISE_GATE } },
+    { "MIDI",      2, { SYS_CLOCK_OUT, SYS_CLOCK_DELAY } },
+    { "Sequencer", 3, { SYS_SEQ_MODE, SYS_PUNCH_Q, SYS_SLEW } },
+};
+static const char *sys_item_name(int id) {
+    switch (id) {
+        case SYS_SEQ_MODE:    return "Seq Mode";
+        case SYS_LINE_IN:     return "Line In";
+        case SYS_CLOCK_OUT:   return "MIDI Clock Out";
+        case SYS_CLOCK_DELAY: return "MIDI Clock Delay";
+        case SYS_PUNCH_Q:     return "Punch-In Quantize";
+        case SYS_SLEW:        return "Automation Slew";
+        case SYS_FILE_LOAD:   return "Patch Bank Load";
+        case SYS_FILE_SAVE:   return "Patch Bank Save";
+        case SYS_FILE_RENAME: return "Patch Bank Rename";
+        case SYS_FILE_DELETE: return "Patch Bank Delete";
+        case SYS_NOISE_GATE:  return "Line-In Gate";   /* 名称はユーザー指定 (2026-12-06。当初は Noise Gate) */
+        case SYS_NG_THR:      return "Threshold";
+        case SYS_NG_ATK:      return "Attack";
+        case SYS_NG_HOLD:     return "Hold";
+        case SYS_NG_REL:      return "Release";
+    }
+    return "";
+}
+/* 値を持つ項目か (File 配下の 4 つは値ではなく動作) */
+static int sys_item_is_value(int id) { return (id >= SYS_SEQ_MODE && id <= SYS_SLEW) || (id >= SYS_NG_THR && id <= SYS_NG_REL); }
+static void sys_item_value(const fxm_t *m, int id, char *buf, size_t n) {
+    buf[0] = 0;
+    switch (id) {
+        case SYS_SEQ_MODE:    snprintf(buf, n, "%s", m->seq_mode_direct ? "DirectJump" : "Standard"); break;
+        case SYS_LINE_IN:     snprintf(buf, n, "%s", m->line_in_user ? "On" : "Off"); break;
+        case SYS_CLOCK_OUT:   snprintf(buf, n, "%s", m->clock_out_user ? "On" : "Off"); break;
+        case SYS_CLOCK_DELAY: snprintf(buf, n, "%+dms", m->clock_delay_ms); break;
+        case SYS_PUNCH_Q:     snprintf(buf, n, "%s", (const char *[]){ "Off", "1/16", "1/8", "1/4", "1/2", "1bar" }
+                                  [m->punch_quantize < 0 ? 0 : (m->punch_quantize > 5 ? 5 : m->punch_quantize)]); break;
+        case SYS_SLEW:        slew_format(m->slew_k, buf, (int)n); break;
+        case SYS_NOISE_GATE:  ng_format(m, 0, buf, n); break;      /* Audio の一覧には今の Threshold (Off / dB) を出す */
+        case SYS_NG_THR: case SYS_NG_ATK: case SYS_NG_HOLD: case SYS_NG_REL: ng_format(m, id - SYS_NG_THR, buf, n); break;
+        default: break;
+    }
+}
+/* いまカーソルがある項目 (最上段にいるときは -1) */
+static int sys_cur_item(const fxm_t *m) {
+    if (m->sys_level < 1 || m->sys_cat < 0 || m->sys_cat >= SYS_N_CATS) return -1;
+    if (m->sys_sub) return SYS_NG_THR + (m->sys_sub_cur < 0 ? 0 : (m->sys_sub_cur >= SYS_NG_N ? SYS_NG_N - 1 : m->sys_sub_cur));
+    const sys_cat_t *c = &SYS_CATS[m->sys_cat];
+    int i = m->sys_cur[m->sys_cat];
+    return (i >= 0 && i < c->n) ? c->items[i] : -1;
+}
+/* 値を 1 回ぶん動かす。delta = 向きと量、acc = 加速 (ノブと同じ)。値が変わったときだけ保存する */
+static void sys_item_turn(fxm_t *m, int id, int delta, float acc) {
+    if (id == SYS_SEQ_MODE) {
+        int v = (delta > 0) ? 1 : 0;
+        if (v != m->seq_mode_direct) { m->seq_mode_direct = v; sys_settings_save(m); }
+    }
+    else if (id == SYS_LINE_IN) {
+        /* Line In: On / Off (v1.9.31) */
+        int v = (delta > 0) ? 1 : 0;
+        if (v != m->line_in_user) { m->line_in_user = v; sys_settings_save(m); }
+    }
+    else if (id == SYS_CLOCK_OUT) {
+        /* MIDI Clock Out: On / Off (2 択なので 1 ノッチで切り替え) */
+        int v = (delta > 0) ? 1 : 0;
+        if (v != m->clock_out_user) { m->clock_out_user = v; clock_out_update(m); sys_settings_save(m); }
+    }
+    else if (id == SYS_CLOCK_DELAY) {
+        /* MIDI Clock Delay: 1 ノッチ = 1ms。速く回したときだけ加速 (最大 4ms) */
+        int n = (int)lrintf(fabsf(acc) * (float)abs(delta));
+        if (n < 1) n = 1;
+        int v = m->clock_delay_ms + (delta > 0 ? n : -n);
+        if (v < -100) v = -100;
+        if (v > 100) v = 100;
+        if (v != m->clock_delay_ms) { m->clock_delay_ms = v; sys_settings_save(m); }
+    }
+    else if (id == SYS_PUNCH_Q) {
+        int v = m->punch_quantize + (delta > 0 ? 1 : -1);
+        if (v < 0) v = 0;
+        if (v > 5) v = 5;
+        if (v != m->punch_quantize) {
+            m->punch_quantize = v;
+            if (v == 0) {   /* Off にしたらキューは捨てる */
+                m->punch_q_want = -1; m->punch_q_off_next = 0; m->punch_q_on = 0;
+            }
+            sys_settings_save(m);
+        }
+    }
+    else if (id == SYS_SLEW) {
+        /* Automation Slew: 0..200 段 (2 乗カーブで 0〜400%)。速く回したときは加速 */
+        int n = (int)lrintf(fabsf(acc) * (float)abs(delta));
+        if (n < 1) n = 1;
+        int v = m->slew_k + (delta > 0 ? n : -n);
+        if (v < 0) v = 0;
+        if (v > 200) v = 200;
+        if (v != m->slew_k) { m->slew_k = v; sys_settings_save(m); }
+    }
+    else if (id >= SYS_NG_THR && id <= SYS_NG_REL) {
+        /* Noise Gate: Threshold は 0.1dB 刻みで 601 段あるので、速く回したときの加速を 2 乗 (最大 16 段) にする。
+         * ほかの 3 つは 200 段で、加速は Automation Slew と同じ (最大 4 段) */
+        int *k = id == SYS_NG_THR ? &m->ng_thr_k : id == SYS_NG_ATK ? &m->ng_atk_k : id == SYS_NG_HOLD ? &m->ng_hold_k : &m->ng_rel_k;
+        int kmax = id == SYS_NG_THR ? NG_THR_MAX : NG_K_MAX;
+        float a = fabsf(acc); if (id == SYS_NG_THR) a *= a;
+        int n = (int)lrintf(a * (float)abs(delta));
+        if (n < 1) n = 1;
+        int v = *k + (delta > 0 ? n : -n);
+        if (v < 0) v = 0;
+        if (v > kmax) v = kmax;
+        if (v != *k) { *k = v; ng_apply(m); sys_settings_save(m); }
+    }
+    m->leds_dirty = 1;
+}
+/* 既定値へ戻す (Delete + ジョグ押し込み。旧 Delete + ノブタッチと同じ既定値):
+ *   Seq Mode = Standard / Line In = On (v1.11.0〜) / MIDI Clock Out = On / MIDI Clock Delay = +0ms / Punch-In Quantize = Off / Automation Slew = 0% */
+static void sys_item_default(fxm_t *m, int id) {
+    int changed = 0;
+    if (id == SYS_SEQ_MODE && m->seq_mode_direct)        { m->seq_mode_direct = 0; changed = 1; }
+    else if (id == SYS_LINE_IN && !m->line_in_user)      { m->line_in_user = 1; changed = 1; }
+    else if (id == SYS_CLOCK_OUT && !m->clock_out_user)  { m->clock_out_user = 1; clock_out_update(m); changed = 1; }
+    else if (id == SYS_CLOCK_DELAY && m->clock_delay_ms) { m->clock_delay_ms = 0; changed = 1; }
+    else if (id == SYS_PUNCH_Q && m->punch_quantize)     { m->punch_quantize = 0; m->punch_q_want = -1;
+                                                           m->punch_q_off_next = 0; m->punch_q_on = 0; changed = 1; }
+    else if (id == SYS_SLEW && m->slew_k)                { m->slew_k = 0; changed = 1; }
+    else if (id == SYS_NG_THR && m->ng_thr_k)            { m->ng_thr_k = 0; changed = 1; }
+    else if (id == SYS_NG_ATK && m->ng_atk_k != NG_ATK_DEF)   { m->ng_atk_k = NG_ATK_DEF; changed = 1; }
+    else if (id == SYS_NG_HOLD && m->ng_hold_k != NG_HOLD_DEF) { m->ng_hold_k = NG_HOLD_DEF; changed = 1; }
+    else if (id == SYS_NG_REL && m->ng_rel_k != NG_REL_DEF)   { m->ng_rel_k = NG_REL_DEF; changed = 1; }
+    if (changed && id >= SYS_NG_THR && id <= SYS_NG_REL) ng_apply(m);
+    if (changed) { sys_settings_save(m); m->leds_dirty = 1; }
+}
+/* ジョグ回転 */
+static void sys_list_select(fxm_t *m);
+static void sys_dlg_decide(fxm_t *m, int ok);
+static void name_jog_turn(fxm_t *m, int delta);
+static void name_cell_press(fxm_t *m, int cell);
+static void name_close(fxm_t *m);
+static void sys_jog_turn(fxm_t *m, int delta) {
+    if (delta == 0) return;
+    m->leds_dirty = 1;
+    if (m->name_active && !m->dlg_type) { name_jog_turn(m, delta); return; }   /* 命名画面 */
+    if (m->dlg_type) {                       /* 確認ダイアログ: 左 = Cancel / 右 = OK。通知では何もしない */
+        if (m->dlg_type == 1) m->dlg_sel = delta > 0 ? 1 : 0;
+        return;
+    }
+    if (m->sys_level == 2) {                 /* バンク一覧 */
+        int v = m->sys_list_cur + delta;
+        m->sys_list_cur = v < 0 ? 0 : (v >= m->sys_list_n ? (m->sys_list_n > 0 ? m->sys_list_n - 1 : 0) : v);
+        return;
+    }
+    if (m->sys_edit) {
+        /* 値の編集中: 加速はノブと同じ計算 (120ms 以上あけば 1 倍、15ms 以下で 4 倍) */
+        double now = now_samples(m);
+        double dt_ms = (now - m->sys_jog.last_time) / m->sr * 1000.0;
+        m->sys_jog.last_time = now;
+        float acc = 1.f;
+        if (dt_ms <= 15.0) acc = 4.f;
+        else if (dt_ms < 120.0) acc = (float)(1.0 + 3.0 * log(120.0 / dt_ms) / log(120.0 / 15.0));
+        int id = sys_cur_item(m);
+        if (id >= 0 && sys_item_is_value(id)) sys_item_turn(m, id, delta, acc);
+        return;
+    }
+    if (m->sys_level == 0) {
+        int v = m->sys_cat + delta;
+        m->sys_cat = v < 0 ? 0 : (v >= SYS_N_CATS ? SYS_N_CATS - 1 : v);
+    } else if (m->sys_sub) {                 /* Noise Gate のページ */
+        int v = m->sys_sub_cur + delta;
+        m->sys_sub_cur = v < 0 ? 0 : (v >= SYS_NG_N ? SYS_NG_N - 1 : v);
+    } else {
+        int n = SYS_CATS[m->sys_cat].n, v = m->sys_cur[m->sys_cat] + delta;
+        m->sys_cur[m->sys_cat] = v < 0 ? 0 : (v >= n ? n - 1 : v);
+    }
+}
+/* ジョグ押し込み (Delete を押しながらなら、その項目を既定値へ) */
+static void sys_jog_press(fxm_t *m) {
+    m->leds_dirty = 1;
+    if (m->dlg_type) { sys_dlg_decide(m, m->dlg_type == 1 ? m->dlg_sel : 0); return; }
+    if (m->name_active) { name_cell_press(m, m->name_cur); return; }
+    if (m->sys_level == 2) { if (!m->delete_held) sys_list_select(m); return; }
+    if (m->sys_level == 0) {
+        if (m->delete_held) return;
+        m->sys_level = 1; m->sys_sub = 0;
+        return;
+    }
+    int id = sys_cur_item(m);
+    if (id < 0) return;
+    if (m->delete_held) {
+        if (sys_item_is_value(id)) sys_item_default(m, id);
+        return;
+    }
+    if (sys_item_is_value(id)) {
+        m->sys_edit = !m->sys_edit;          /* 値編集の開始 / 確定 */
+        m->sys_jog.last_time = -1e12;
+        return;
+    }
+    if (id == SYS_NOISE_GATE) { m->sys_sub = 1; return; }   /* Noise Gate のページへ (カーソルは覚えている) */
+    /* File 配下の 4 つ (Patch Bank Load / Save / Rename / Delete): バンク一覧 (階層 2) へ。
+     * 一覧は UI スレッド (status) で作る (opendir)。それまでは空 */
+    m->sys_list_kind = id;
+    m->sys_list_n = 0; m->sys_list_cur = 0;
+    m->sys_level = 2;
+    m->bank_req = BREQ_SCAN;
+}
+/* Back: 値の編集中 → 編集を終える / 項目 → 最上段 / 最上段 → 閉じる */
+static void sys_back(fxm_t *m) {
+    m->leds_dirty = 1;
+    if (m->dlg_type) { sys_dlg_decide(m, 0); return; }      /* ダイアログ: Back = Cancel / 通知を閉じる */
+    if (m->name_active) { name_close(m); m->name_for = NAME_FOR_NONE; return; }   /* 命名画面: Back = キャンセル (一覧へ戻る) */
+    if (m->sys_edit) { m->sys_edit = 0; return; }
+    if (m->sys_sub && m->sys_level == 1) { m->sys_sub = 0; return; }   /* Noise Gate のページ → Audio の一覧 */
+    if (m->sys_level > 0) { m->sys_level--; return; }
+    m->sys_menu = 0;
+}
+
 static void handle_knob_delta(fxm_t *m, int knob, int delta, float acc) {
     /* Shift + K8 は何もしない (v1.9.38。以前は FX Amount を 1/4 の細かさで動かした。将来の機能のため空けておく)。
      * v1.9.42: FX Amount に使っている K5〜K7 も同じ扱い (Shift 併用で何もしない) */
@@ -1958,57 +2355,9 @@ static void handle_knob_delta(fxm_t *m, int knob, int delta, float acc) {
         }
         return;
     }
-    /* System Menu (v1.9.43 で並べ替え、ユーザー指定):
-     *   K1 = Seq Mode / K2 = Line In / K3 = MIDI Clock Out / K4 = MIDI Clock Delay / K5 = Punch-In Quantize / K6 = Automation Slew */
-    if (m->sys_menu) {
-        /* 値が変わったときだけ保存する (+ / − の押しっぱなしで、端に着いた後も書き続けないように) */
-        if (knob == 0) {
-            int v = (delta > 0) ? 1 : 0;
-            if (v != m->seq_mode_direct) { m->seq_mode_direct = v; sys_settings_save(m); }
-        }
-        else if (knob == 1) {
-            /* Line In: On / Off (v1.9.31) */
-            int v = (delta > 0) ? 1 : 0;
-            if (v != m->line_in_user) { m->line_in_user = v; sys_settings_save(m); }
-        }
-        else if (knob == 2) {
-            /* MIDI Clock Out: On / Off (2 択なので 1 ノッチで切り替え) */
-            int v = (delta > 0) ? 1 : 0;
-            if (v != m->clock_out_user) { m->clock_out_user = v; clock_out_update(m); sys_settings_save(m); }
-        }
-        else if (knob == 3) {
-            /* MIDI Clock Delay: 1 ノッチ = 1ms。速く回したときだけ加速 (最大 4ms)。Shift 中も 1ms */
-            int n = (int)lrintf(fabsf(acc) * (float)abs(delta));
-            if (n < 1) n = 1;
-            int v = m->clock_delay_ms + (delta > 0 ? n : -n);
-            if (v < -100) v = -100;
-            if (v > 100) v = 100;
-            if (v != m->clock_delay_ms) { m->clock_delay_ms = v; sys_settings_save(m); }
-        }
-        else if (knob == 4) {
-            int v = m->punch_quantize + (delta > 0 ? 1 : -1);
-            if (v < 0) v = 0;
-            if (v > 5) v = 5;
-            if (v != m->punch_quantize) {
-                m->punch_quantize = v;
-                if (v == 0) {   /* Off にしたらキューは捨てる */
-                    m->punch_q_want = -1; m->punch_q_off_next = 0; m->punch_q_on = 0;
-                }
-                sys_settings_save(m);
-            }
-        }
-        else if (knob == 5) {
-            /* Automation Slew: 0..200 段 (2 乗カーブで 0〜400%)。速く回したときは加速 */
-            int n = (int)lrintf(fabsf(acc) * (float)abs(delta));
-            if (n < 1) n = 1;
-            int v = m->slew_k + (delta > 0 ? n : -n);
-            if (v < 0) v = 0;
-            if (v > 200) v = 200;
-            if (v != m->slew_k) { m->slew_k = v; sys_settings_save(m); }
-        }
-        m->leds_dirty = 1;
-        return;
-    }
+    /* System Settings はジョグで操作する (v1.10.0 Phase 2)。ノブでは何も変えない
+     * (FX Amount のノブは上で処理済み。それ以外のノブが裏の編集画面のパラメータを動かさないよう、ここで止める) */
+    if (m->sys_menu) return;
 
     /* Sampler のファイル一覧を出している間に、一覧のノブ以外を回したら閉じる (元の画面へ) */
     if (m->list_open && knob != m->list_knob) { m->list_open = 0; m->leds_dirty = 1; }
@@ -2063,6 +2412,9 @@ static void handle_knob_delta(fxm_t *m, int knob, int delta, float acc) {
         *ch = (uint8_t)v;
         p->modified = 1;       /* 色を変えたパッチは点灯対象にする */
         m->dirty = 1;
+        m->save_dirty[m->held_pad] = 1;    /* 色を変えたパッチに保存の印 (v1.10.0) */
+        m->save_pending = 1;               /* 自動保存: 最後の操作から 1.5 秒後に書く */
+        m->save_req_time = now_samples(m);
         m->leds_dirty = 1;
         return;
     }
@@ -2105,8 +2457,19 @@ static void handle_knob_delta(fxm_t *m, int knob, int delta, float acc) {
                 int cnt = c->list_count(fxi, p, 0);
                 if (cnt > 1) { steps = cnt - 1; a = 1.f; }   /* 加速も切る (1 ノッチ = 1 項目) */
             }
+            float before = rw->start_val[p];
             rw->start_val[p] = sfx_clamp01(rw->start_val[p] + knob_step(m, delta, a, steps));
             rw->end_val[p] = rw->start_val[p];
+            /* 一覧から選ぶパラメータ (Sampler の Sample) を選び直した: 保存のときに user/ → bank/ の取り込みを調べる (Phase 5) */
+            if (row_list_slot(rw) == p && rw->start_val[p] != before) {     /* Sample そのものを動かしたときだけ (Mode などは対象外) */
+                int ti = edit_target_index(m);
+                if (ti >= 0 && ti < FXM_N_PATCHES) m->smp_touched[ti] |= (unsigned char)(1 << m->common_row);
+                /* 【修正】遅延保存を要求する。Common 画面の編集は、それだけでは保存を要求しない (保存されるのは Morph 編集の解除や
+                 * パッチの切り替えのとき) ので、選び直しただけではいつまでも取り込まれなかった (実機報告 2026-12-04)。
+                 * 最後に回してから SAVE_IDLE_MS (1.5 秒) 後に書かれる = ノブで一覧を流している間は取り込まない (SPEC §8) */
+                m->save_pending = 1;
+                m->save_req_time = now_samples(m);
+            }
             mark_modified(m);
             if (edit_target(m) == &m->work) apply_mapped_params(m);
         }
@@ -2188,7 +2551,7 @@ static int step_btn_allowed(const fxm_t *m) {
     if (k < 0 || k >= 7 || m->help_open) return 0;
     if (knob_is_amount(m, k)) return 0;          /* FX Amount のノブ (K8 と同じく対象外) */
     if (m->ka_patch >= 0) return k <= 3;         /* Knob Assign の K1〜K4 */
-    if (m->sys_menu) return 1;
+    if (m->sys_menu) return 0;                   /* System Settings の + / − は廃止 (v1.10.0 Phase 2) */
     if (m->looper_settings || m->patch_mode || m->shift_held) return 0;
     return (m->common_row >= 0 || m->edit_row >= 0);
 }
@@ -2213,7 +2576,7 @@ static void osc_vol_step(fxm_t *m, int dir) {
 static void step_touched_knob(fxm_t *m, int dir) {
     int k = m->touched_knob;
     if (!step_btn_allowed(m)) return;
-    if (m->sys_menu || m->ka_patch >= 0) { handle_knob_delta(m, k, dir, 1.f); return; }   /* どれも 1 ノッチ = 1 段 */
+    if (m->ka_patch >= 0) { handle_knob_delta(m, k, dir, 1.f); return; }   /* 1 ノッチ = 1 段 */
     float v0; char t0[32];
     if (!knob_value_text(m, k, &v0, t0, sizeof(t0))) return;
     for (int i = 0; i < 1000; i++) {
@@ -2286,6 +2649,7 @@ static void handle_jog(fxm_t *m, int value) {
             float cur = fxm_autobpm_get(&m->autobpm);
             if (cur >= 20.f) fxm_clock_set_internal_bpm(&m->clk, cur);
             m->bpm_auto = 0;
+            m->bank_rec_dirty = 1;      /* settings.txt へ */
             m->leds_dirty = 1;
         }
         /* ジョグを押し込みながら回すと 0.1 刻み (v1.9.38 で − (Down) + ジョグから移した。− は OSC 音量に使うため)。
@@ -2358,6 +2722,699 @@ static void handle_jog_click(fxm_t *m) {
 /* ------------------------------------------------------------------ */
 static const host_api_v1_t *g_host;
 
+/* テスト用: 1 にすると、バンクを探さずに <module_dir> そのものを 1 つのバンクとして開く
+ * (v1.9.51 までの置き場所 <module_dir>/patches, <module_dir>/sequences)。settings.txt に `bank` も書かない。
+ * v1.9.51 までに書いたテストは <module_dir>/patches/NN.txt を直接読み書きするので、それらはこの形で動かす */
+static int g_bank_flat_test = 0;
+void fxm_bank_set_flat_test(int on) { g_bank_flat_test = on ? 1 : 0; }
+
+/* 起動時にどのバンクを開くかを決める (SPEC §2)。UI スレッド (create) から。
+ * 戻り値 1 = settings.txt の記録と違うバンクになった (呼び出し側が、設定を読み込んだ後で書き直す) */
+static int bank_boot(fxm_t *m) {
+    m->bank_root = FXM_BANK_NONE; m->bank_name[0] = 0; m->bank_ro = 0; m->bank_boot = FXM_BANK_BOOT_NONE;
+    fxm_bank_roots_init(&m->bank_roots, m->module_dir);
+    if (g_bank_flat_test) {
+        snprintf(m->bank_dir, sizeof m->bank_dir, "%s", m->module_dir);
+        return 0;
+    }
+    char rec[256];
+    sys_settings_read_bank(m, rec, sizeof rec);
+    fxm_bank_ref_t ref;
+    m->bank_boot = fxm_bank_boot_resolve(&m->bank_roots, rec, &ref);
+    if (m->bank_boot == FXM_BANK_BOOT_NONE ||
+        fxm_bank_dir(&m->bank_roots, ref.root, ref.name, m->bank_dir, sizeof m->bank_dir) != 0) {
+        /* 何も開けない: メモリ上の既定のパッチで動かす。どこにも保存しない */
+        m->bank_boot = FXM_BANK_BOOT_NONE;
+        m->bank_dir[0] = 0;
+        m->bank_ro = 1;
+        return 0;
+    }
+    m->bank_root = ref.root;
+    snprintf(m->bank_name, sizeof m->bank_name, "%s", ref.name);
+    m->bank_ro = (ref.root == FXM_BANK_FACTORY);
+    /* User を作れずに Factory01 を開いた場合は記録しない (次の起動でもう一度 User を試す) */
+    if (m->bank_boot == FXM_BANK_BOOT_FACTORY_RO) return 0;
+    char cur[FXM_BANK_NAME_LEN + 16];
+    fxm_bank_format_ref(&ref, cur, sizeof cur);
+    return strcmp(cur, rec) != 0;
+}
+
+/* ---- サンプルの 3 ルート (v1.10.0 Phase 5、SPEC §8) ------------------------------------------ */
+static void bank_msg_show(fxm_t *m, int id);
+/* バンクの samples フォルダ。テスト用の平置き / 何も開けていないときは "" (bank/ なし) */
+static void bank_samples_dir(const fxm_t *m, const char *bank_dir, char *buf, size_t n) {
+    if (g_bank_flat_test || !bank_dir || !bank_dir[0] || m->bank_root == FXM_BANK_NONE) { if (n) buf[0] = 0; return; }
+    snprintf(buf, n, "%s/samples", bank_dir);
+}
+/* 行が「一覧から選ぶ」パラメータ (Sampler の Sample) を持っていれば、そのスロット。無ければ -1 */
+static int row_list_slot(const fxm_row_t *rw) {
+    const subfx_class_t *c = subfx_find(rw->fx_id);
+    if (!c || !c->list_key) return -1;
+    for (int i = 0; i < c->n_params && i < FXM_N_SLOTS; i++)
+        if (!strcmp(c->params[i].key, "sample")) return i;
+    return -1;
+}
+#define SMP_NAME_LEN 100
+/* "user/kick/a.wav" を <bank_dir>/samples/kick/a.wav へコピーする (既にあれば上書き。ユーザー指定)。
+ * with_factory = 1 なら "factory/..." も同じように取り込む (ユーザー指定 2026-12-04: Sample を選び直したとき)。
+ * 成功したら name を "bank/kick/a.wav" に書き換えて 1 を返す。対象でなければ 0、失敗は -1。UI スレッド */
+static int smp_import_one(const char *bank_dir, char *name, int with_factory) {
+    char src[700], dst[FXM_BANK_DIR_LEN + 200];
+    const char *rel;
+    if (sfx_smp_user_path(name, src, sizeof src)) rel = name + 5;                                  /* "user/" の後ろ。サブフォルダの形はそのまま */
+    else if (with_factory && sfx_smp_factory_path(name, src, sizeof src)) rel = name + 8;          /* "factory/" の後ろ */
+    else return 0;
+    if (snprintf(dst, sizeof dst, "%s/samples/%s", bank_dir, rel) >= (int)sizeof dst) return -1;
+    if (fxm_bank_copy_file(src, dst) != 0) return -1;
+    char nn[SMP_NAME_LEN];
+    snprintf(nn, sizeof nn, "bank/%s", rel);
+    snprintf(name, SMP_NAME_LEN, "%s", nn);
+    return 1;
+}
+/* オーディオスレッドから見えていない store (起動時 / ロードの置き場 / Save 用の写し) の 32 パッチを全て調べ、
+ * user/ のサンプルを bank_dir/samples へ取り込んで参照を bank/ に書き換える (SPEC §8「バンクをコピーするとき」)。
+ * from = いま store の値が指している一覧 / to = 書き換えた後に使う一覧 (同じでもよい)。to は bank_dir のバンクの一覧であること。
+ * 取り込んだら to を読み直し、全ての行の値を名前から引き直す (from != to のときは取り込みが無くても引き直す)。
+ * write = 1 なら書き換えたパッチをファイルへ書く。戻り値 = 取り込んだ数、失敗があれば -1 - 取り込んだ数。UI スレッド */
+static int store_rebase_samples(const fxm_t *m, fxm_store_t *st, const char *bank_dir, int from, int to, int write) {
+    char (*nm)[FXM_N_ROWS][SMP_NAME_LEN] = calloc(FXM_N_PATCHES, sizeof *nm);
+    if (!nm) return -1;
+    unsigned char changed[FXM_N_PATCHES] = { 0 };
+    int n = 0, bad = 0;
+    for (int p = 0; p < FXM_N_PATCHES; p++)
+        for (int r = 0; r < FXM_N_ROWS; r++) {
+            int slot = row_list_slot(&st->patches[p].rows[r]);
+            if (slot < 0 || !sfx_smp_key_in(from, st->patches[p].rows[r].start_val[slot], nm[p][r], SMP_NAME_LEN)) continue;
+            int k = smp_import_one(bank_dir, nm[p][r], 1);      /* user/ も factory/ も取り込む (factory/ はユーザー指定 2026-12-04) */
+            if (k > 0) { n++; changed[p] = 1; } else if (k < 0) bad = 1;
+        }
+    if (n > 0 || from != to) {
+        if (n > 0) {
+            char sd[FXM_BANK_DIR_LEN + 16];
+            bank_samples_dir(m, bank_dir, sd, sizeof sd);
+            sfx_smp_scan(to, sd);
+        }
+        for (int p = 0; p < FXM_N_PATCHES; p++)
+            for (int r = 0; r < FXM_N_ROWS; r++) {
+                fxm_row_t *rw = &st->patches[p].rows[r];
+                int slot = row_list_slot(rw);
+                if (slot < 0 || !nm[p][r][0]) continue;
+                rw->start_val[slot] = rw->end_val[slot] = sfx_smp_norm_in(to, nm[p][r], 0);
+            }
+        if (write) {
+            sfx_smp_ctx_use(to);
+            for (int p = 0; p < FXM_N_PATCHES; p++) if (changed[p]) fxm_store_save_one(st, p);
+            sfx_smp_ctx_use(SFX_SMP_CUR);
+        }
+    }
+    free(nm);
+    return bad ? -1 - n : n;
+}
+/* オーディオスレッド: 一覧が CUR → NEXT に替わるので、鳴っている store と work の値 (一覧の中の位置) を名前で引き直してから、
+ * NEXT を CUR にする。メモリ確保もファイル I/O もしない */
+static void smp_remap_patch(fxm_t *m, fxm_patch_t *pt, int p) {
+    for (int r = 0; r < FXM_N_ROWS; r++) {
+        fxm_row_t *rw = &pt->rows[r];
+        int slot = row_list_slot(rw);
+        char name[SMP_NAME_LEN];
+        if (slot < 0 || !sfx_smp_key_in(SFX_SMP_CUR, rw->start_val[slot], name, sizeof name)) continue;
+        int found = 0;
+        float v = 0.f;
+        /* 取り込んだ行は bank/ の同じファイルへ: 選び直した行は user/ と factory/、別のバンクへの Save は全パッチの user/ */
+        int single = (p == m->smp_ov_patch && (m->smp_ov_rows & (1 << r)));
+        const char *rel = 0;
+        if (!strncmp(name, "user/", 5) && (m->smp_ov_all || single)) rel = name + 5;
+        else if (!strncmp(name, "factory/", 8) && (m->smp_ov_all || single)) rel = name + 8;
+        if (rel) {
+            char bn[SMP_NAME_LEN];
+            snprintf(bn, sizeof bn, "bank/%s", rel);
+            v = sfx_smp_norm_in(SFX_SMP_NEXT, bn, &found);
+        }
+        if (!found) v = sfx_smp_norm_in(SFX_SMP_NEXT, name, &found);
+        rw->start_val[slot] = rw->end_val[slot] = v;
+    }
+}
+static void smp_remap_rt(fxm_t *m) {
+    store_writeback(m);
+    for (int p = 0; p < FXM_N_PATCHES; p++) smp_remap_patch(m, &m->store.patches[p], p);
+    if (m->cur_patch >= 0 && m->cur_patch < FXM_N_PATCHES) m->work = m->store.patches[m->cur_patch];
+    sfx_smp_commit_next();
+    if (m->smp_point_req) {
+        /* 別のバンクへの Save: 開いているバンクをここで付け替える (文字列の書き換えだけ。settings.txt は UI スレッドが書く) */
+        m->bank_root = m->smp_point_ref.root;
+        snprintf(m->bank_name, sizeof m->bank_name, "%s", m->smp_point_ref.name);
+        fxm_bank_dir(&m->bank_roots, m->bank_root, m->bank_name, m->bank_dir, sizeof m->bank_dir);
+        m->bank_ro = (m->bank_root == FXM_BANK_FACTORY);
+        fxm_store_set_dir(&m->store, m->bank_dir); m->store.readonly = m->bank_ro;
+        seq_store_set_dir(&m->seq, m->bank_dir);   m->seq.readonly = m->bank_ro;
+        m->bank_rec_dirty = 1;
+        m->smp_point_req = 0;
+    }
+    m->smp_ov_patch = -1; m->smp_ov_rows = 0; m->smp_ov_all = 0;
+    m->smp_remap_req = 0;
+    apply_mapped_params(m);
+    m->leds_dirty = 1;
+}
+/* パッチ p を保存する前に呼ぶ (UI スレッド)。Sample を選び直した行が user/ のサンプルを指していたら、バンクへ取り込む。
+ * 戻り値 1 = 取り込んだ: 値の付け替え (オーディオスレッド) が済むまで、このパッチの書き込みを次の回へ延ばす */
+static int smp_import_for_save(fxm_t *m, int p) {
+    int mask = m->smp_touched[p];
+    if (!mask) return 0;
+    if (m->store.readonly || m->bank_root != FXM_BANK_USER || g_bank_flat_test) { m->smp_touched[p] = 0; return 0; }
+    if (m->bank_next_ready || m->bank_old_flush || m->smp_remap_req) return 0;     /* 一覧の NEXT / PREV を使っている間は後で */
+    m->smp_touched[p] = 0;
+    const fxm_patch_t *pt = &m->store.patches[p];
+    int ok_rows = 0, bad = 0;
+    for (int r = 0; r < FXM_N_ROWS; r++) {
+        if (!(mask & (1 << r))) continue;
+        int slot = row_list_slot(&pt->rows[r]);
+        char name[SMP_NAME_LEN];
+        if (slot < 0 || !sfx_smp_key_in(SFX_SMP_CUR, pt->rows[r].start_val[slot], name, sizeof name)) continue;
+        int k = smp_import_one(m->bank_dir, name, 1);       /* 選び直したときは user/ も factory/ も取り込む */
+        if (k > 0) ok_rows |= 1 << r; else if (k < 0) bad = 1;
+    }
+    if (bad) bank_msg_show(m, BMSG_SMP_ERR);          /* 参照は user/ のまま残る */
+    if (!ok_rows) return 0;
+    char sd[FXM_BANK_DIR_LEN + 16];
+    bank_samples_dir(m, m->bank_dir, sd, sizeof sd);
+    sfx_smp_scan(SFX_SMP_NEXT, sd);
+    m->smp_ov_patch = p; m->smp_ov_rows = ok_rows; m->smp_ov_all = 0; m->smp_point_req = 0;
+    m->smp_remap_req = 1;
+    return 1;
+}
+
+/* ==== Patch Bank: File 配下の動作 (v1.10.0 Phase 3、SPEC §5 / §9) ============================
+ * ファイル I/O と FX の確保は bank_pending_flush() (UI スレッド = get_param("status")) だけで行う。
+ * ボタン操作 (sys_jog_press など) は要求 (bank_req) を置くだけ。 */
+
+static void dlg_open(fxm_t *m, int type, int act, const char *l1, const char *l2, const char *l3) {
+    m->dlg_type = type; m->dlg_act = act; m->dlg_sel = 0;      /* 確認は Cancel から (押し間違いで実行しない) */
+    snprintf(m->dlg_msg[0], sizeof m->dlg_msg[0], "%s", l1 ? l1 : "");
+    snprintf(m->dlg_msg[1], sizeof m->dlg_msg[1], "%s", l2 ? l2 : "");
+    snprintf(m->dlg_msg[2], sizeof m->dlg_msg[2], "%s", l3 ? l3 : "");
+    m->leds_dirty = 1;
+}
+static void dlg_notice(fxm_t *m, const char *l1, const char *l2) { dlg_open(m, 2, DACT_NONE, l1, l2, 0); }
+static void dlg_close(fxm_t *m) { m->dlg_type = 0; m->dlg_act = DACT_NONE; m->leds_dirty = 1; }
+/* 表示用の名前 ("X?" の形で 21 文字に収める) */
+static void dlg_name_line(char *buf, size_t n, const char *name, const char *tail) { snprintf(buf, n, "%.19s%s", name, tail); }
+
+static const char *bank_msg_text(int id) {
+    switch (id) {
+        case BMSG_LOADED:  return "Bank Loaded!";
+        case BMSG_SAVED:   return "Bank Saved!";
+        case BMSG_RENAMED: return "Bank Renamed!";
+        case BMSG_DELETED: return "Bank Deleted!";
+        case BMSG_SMP_ERR: return "Sample load err!";      /* サンプルの取り込みに失敗 (ユーザー指定 2026-12-03) */
+    }
+    return "";
+}
+static void bank_msg_show(fxm_t *m, int id) {
+    m->bank_msg = id;
+    m->bank_msg_until = now_samples(m) + ms_to_samples(m, BANK_MSG_MS);
+    m->leds_dirty = 1;
+}
+static int bank_is_current(const fxm_t *m, int root, const char *name) {
+    return m->bank_root == root && !strcmp(m->bank_name, name);
+}
+/* 消したり上書きしたりしてはいけないバンクか: カレントバンクと、ロード待ち (読み終えて入れ替えを待っている) のバンク。
+ * 待ちのバンクのフォルダを消すと、入れ替えた後の保存先が無くなる */
+static int bank_in_use(const fxm_t *m, int root, const char *name) {
+    if (bank_is_current(m, root, name)) return 1;
+    return m->bank_next_ready && m->bank_stage && m->bank_stage->ref.root == root && !strcmp(m->bank_stage->ref.name, name);
+}
+/* いま開いているバンクを別のフォルダへ付け替える (中身はメモリのまま。Save to New / Rename) */
+static void bank_point_to(fxm_t *m, int root, const char *name) {
+    m->bank_root = root;
+    snprintf(m->bank_name, sizeof m->bank_name, "%s", name);
+    fxm_bank_dir(&m->bank_roots, root, name, m->bank_dir, sizeof m->bank_dir);
+    m->bank_ro = (root == FXM_BANK_FACTORY);
+    fxm_store_set_dir(&m->store, m->bank_dir); m->store.readonly = m->bank_ro;
+    seq_store_set_dir(&m->seq, m->bank_dir);   m->seq.readonly = m->bank_ro;
+    sys_settings_save(m);
+}
+
+/* 置き場に残った前のバンクの未保存ぶんを書く。all = 0 なら 1 回に 1 ファイルだけ (save_pending_flush と同じ理由) */
+static void bank_old_flush_step(fxm_t *m, int all) {
+    bank_stage_t *st = m->bank_stage;
+    if (!m->bank_old_flush || !st) { m->bank_old_flush = 0; return; }
+    for (int i = 0; i < FXM_N_PATCHES; i++) {
+        if (!st->old_dirty[i]) continue;
+        sfx_smp_ctx_use(SFX_SMP_PREV);                 /* サンプルの名前は前のバンクの一覧で引く */
+        fxm_store_save_one(&st->store, i);
+        sfx_smp_ctx_use(SFX_SMP_CUR);
+        st->old_dirty[i] = 0;
+        if (!all) return;
+    }
+    if (st->old_seq_dirty) { seq_store_save(&st->seq); st->old_seq_dirty = 0; if (!all) return; }
+    m->bank_old_flush = 0;
+}
+
+/* 一覧 (階層 2) を作り直す。カーソルは今のバンクへ (無ければ先頭) */
+static void bank_list_build(fxm_t *m) {
+    static fxm_bank_list_t L;      /* UI スレッドでしか使わない */
+    fxm_bank_scan(&m->bank_roots, &L);
+    int n = 0, cur = 0;
+    if (m->sys_list_kind == SYS_FILE_SAVE) { m->sys_list_row[n].is_new = 1; m->sys_list_row[n].ref.root = FXM_BANK_USER; m->sys_list_row[n].ref.name[0] = 0; n++; }
+    for (int i = 0; i < L.n && n < FXM_BANK_MAX + 1; i++) {
+        if (m->sys_list_kind != SYS_FILE_LOAD && L.b[i].root != FXM_BANK_USER) continue;   /* Factory は Load にだけ出る */
+        m->sys_list_row[n].is_new = 0;
+        m->sys_list_row[n].ref = L.b[i];
+        if (bank_is_current(m, L.b[i].root, L.b[i].name)) cur = n;
+        n++;
+    }
+    m->sys_list_n = n;
+    m->sys_list_cur = cur;
+    m->leds_dirty = 1;
+}
+
+/* 1 段階目: 次のバンクを置き場へ読み、FX のプールを確保する (UI スレッド)。0 = ok */
+static int bank_stage_load(fxm_t *m, const fxm_bank_ref_t *ref, int import_user) {
+    char dir[FXM_BANK_DIR_LEN];
+    if (fxm_bank_dir(&m->bank_roots, ref->root, ref->name, dir, sizeof dir) != 0 || !fxm_bank_is_bank(dir)) return -1;
+    m->bank_next_ready = 0;                    /* 置き場を書き換える間は入れ替えさせない (キュー中の Load は後勝ち) */
+    m->bank_queued = 0;
+    if (m->bank_old_flush) bank_old_flush_step(m, 1);
+    if (!m->bank_stage) m->bank_stage = (bank_stage_t *)calloc(1, sizeof(bank_stage_t));
+    bank_stage_t *st = m->bank_stage;
+    if (!st) return -1;
+    st->import_failed = 0;
+    /* サンプルの一覧を次のバンクのものにして読む (bank/ = 次のバンクの samples/)。いまのバンクの一覧 (CUR) はそのまま */
+    {
+        char sd[FXM_BANK_DIR_LEN + 16];
+        if (g_bank_flat_test) sd[0] = 0; else snprintf(sd, sizeof sd, "%s/samples", dir);
+        sfx_smp_scan(SFX_SMP_NEXT, sd);
+    }
+    fxm_store_init(&st->store, dir); st->store.readonly = (ref->root == FXM_BANK_FACTORY);
+    sfx_smp_ctx_use(SFX_SMP_NEXT);
+    fxm_store_load(&st->store);                /* 欠番は既定値 */
+    sfx_smp_ctx_use(SFX_SMP_CUR);
+    /* バンクをコピーして作った場合 (Factory を User バンクとして保存): 残っている user/ のサンプルを取り込む (SPEC §8) */
+    if (import_user && !st->store.readonly) {
+        int k = store_rebase_samples(m, &st->store, dir, SFX_SMP_NEXT, SFX_SMP_NEXT, 1);
+        if (k < 0) st->import_failed = 1;
+    }
+    seq_store_init(&st->seq, dir);   st->seq.readonly = st->store.readonly;
+    seq_store_load(&st->seq);                  /* sequences/ が無ければ 16 パターンとも初期状態 (SPEC §1) */
+    st->ref = *ref;
+    snprintf(st->dir, sizeof st->dir, "%s", dir);
+    memset(st->old_dirty, 0, sizeof st->old_dirty); st->old_seq_dirty = 0;
+    st->done_msg = BMSG_LOADED;
+    /* 入れ替えた直後に鳴りうるパッチの FX を先に確保する: P01 (編集対象) と、今のパターンが使うパッチ。
+     * 残りは今までどおり status のたびに 1 パッチずつ (pool_prewarmed) */
+    prepare_patch_pool(m, &st->store.patches[0]);
+    if (m->seq_index >= 0 && m->seq_index < SEQ_COUNT)
+        for (int k = 0; k < SEQ_STEPS; k++) {
+            int pt = st->seq.pat[m->seq_index].steps[k].patch;
+            if (pt >= 0 && pt < FXM_N_PATCHES) prepare_patch_pool(m, &st->store.patches[pt]);
+        }
+    m->bank_queued = (m->seq_running && m->step_audition < 0) ? 1 : 0;
+    m->bank_next_ready = 1;
+    m->leds_dirty = 1;
+    return 0;
+}
+
+/* 2 段階目: 置き場と入れ替える (オーディオスレッド)。メモリ確保もファイル I/O もしない。
+ * ロード直後はパッチ選択を解除 (素通し) し、編集対象は P01 (SPEC §5) */
+static void bank_swap_rt(fxm_t *m) {
+    bank_stage_t *st = m->bank_stage;
+    if (!st || !m->bank_next_ready) return;
+    m->bank_next_ready = 0;
+    m->bank_queued = 0;
+    /* Audition (停止中に STEP を押さえてパターンを試聴) は解除する */
+    if (m->step_audition >= 0) { m->seq_running = 0; m->seq_patch_active = 0; }
+    m->step_audition = -1; m->audition_return = -1; m->aud_stack_n = 0;
+    m->pv_step = -1; m->pv_patch = -1; m->pv_ret_patch = -1; m->pv_ret_active = 0;
+    for (int k = 0; k < 4; k++) m->pv_lanes[k] = -1;
+    /* 前のバンクの未保存ぶんを覚えておく (書くのは UI スレッド) */
+    store_writeback(m);
+    /* 前のバンクは 32 パッチ全部を書く (終了時と同じ。ユーザー指定 2026-12-04): 編集の印の付け漏れがあっても失わないように。
+     * 読み取り専用 (Factory) なら書かない (store の readonly が止める) */
+    memset(st->old_dirty, 1, sizeof st->old_dirty);
+    st->old_seq_dirty = m->seq_dirty;
+    memset(m->save_dirty, 0, sizeof m->save_dirty);
+    m->save_pending = 0; m->dirty = 0; m->seq_dirty = 0;
+    /* 入れ替え。サンプルの一覧も次のバンクのものへ (PREV ← CUR ← NEXT。前のバンクの未保存ぶんは PREV の名前で書く) */
+    sfx_smp_commit_next();
+    memset(m->smp_touched, 0, sizeof m->smp_touched);
+    st->tmp_store = m->store; m->store = st->store; st->store = st->tmp_store;
+    st->tmp_seq = m->seq;     m->seq = st->seq;     st->seq = st->tmp_seq;
+    m->bank_old_flush = 1;
+    m->bank_root = st->ref.root;
+    snprintf(m->bank_name, sizeof m->bank_name, "%s", st->ref.name);
+    snprintf(m->bank_dir, sizeof m->bank_dir, "%s", st->dir);
+    m->bank_ro = (st->ref.root == FXM_BANK_FACTORY);
+    m->bank_rec_dirty = 1;
+    /* 演奏・編集の状態を起動直後と同じに戻す */
+    m->cur_patch = 0;
+    m->work = m->store.patches[0];
+    m->patch_active = 0; m->toggle_user_on = 0;
+    m->held_pad = -1; m->pad_stack_n = 0; m->pad_step_head = -1;
+    m->pending_patch = -1; m->sw_state = SW_IDLE; m->fade = 1.f;
+    m->punch_q_want = -1; m->punch_q_patch = -1; m->punch_q_off_next = 0; m->punch_q_on = 0;
+    m->edit_row = -1; m->common_row = -1; m->fxsel_row = -1; m->range_row = -1; m->ka_patch = -1; m->list_open = 0;
+    m->sel_patch = -1; m->view_patch = -1; m->step_sel_patch = -1;
+    m->seq_pending_prepare = -1;
+    m->seq_switch_pending = -1; m->seq_oneshot = -1; m->seq_oneshot_pending = -1;
+    m->copy_src_step = -1; m->copy_src_slot = -1; m->copy_src_row = -1; m->copy_row_src = -1; m->copy_src_patch = -1;
+    m->amt_rec = 0;
+    engine_apply_patch(m);
+    apply_mapped_params(m);
+    m->pool_prewarmed = 0;                 /* 新しいバンクのパッチの FX を、status のたびに 1 つずつ確保し直す */
+    m->bank_swap_count++;
+    m->bank_swap_at = now_samples(m);
+    /* "Bank load queued" はここで消え、完了メッセージに替わる。サンプルの取り込みに失敗していたらそちらを出す */
+    bank_msg_show(m, st->import_failed ? BMSG_SMP_ERR : st->done_msg);
+    m->leds_dirty = 1;
+}
+
+/* Save: いまの 32 パッチ + 16 パターンを User/<name> へ書く。保存後はそのバンクがカレントになる。
+ * 戻り値 0 = 済んだ / 1 = ファイルは書いた。開いているバンクの付け替え (オーディオスレッド) 待ち / -1 = 失敗。UI スレッド */
+static int bank_save_to(fxm_t *m, const char *name) {
+    store_writeback(m);
+    char actual[FXM_BANK_NAME_LEN];
+    int exists = fxm_bank_user_find_ci(&m->bank_roots, name, actual);
+    int to_current = (m->bank_root == FXM_BANK_USER && exists && !strcmp(actual, m->bank_name));
+    if (to_current) {
+        int bad = 0;
+        if (fxm_store_save(&m->store) != 0) bad = 1;
+        if (seq_store_save(&m->seq) != 0) bad = 1;
+        memset(m->save_dirty, 0, sizeof m->save_dirty);
+        m->save_pending = 0; m->dirty = 0; m->seq_dirty = 0;
+        return bad ? -1 : 0;
+    }
+    /* 別のバンクへ。サンプルの一覧の NEXT を使うので、ロード待ちがある間はできない */
+    if (m->bank_next_ready) return -1;
+    if (m->bank_old_flush) bank_old_flush_step(m, 1);
+    char dst[FXM_BANK_DIR_LEN];
+    if (fxm_bank_dir(&m->bank_roots, FXM_BANK_USER, name, dst, sizeof dst) != 0) return -1;
+    /* いまのバンクのフォルダごとコピーして (samples/ などを持っていく)、その上にメモリの内容を書く。同名があれば先に消す (= 上書き) */
+    if (m->bank_dir[0] && fxm_bank_is_bank(m->bank_dir)) {
+        if (fxm_bank_copy_to_user(&m->bank_roots, m->bank_dir, name) != 0) return -1;
+    } else {
+        if (fxm_bank_mkdir_p(m->bank_roots.user) != 0) return -1;
+        if (exists && fxm_bank_user_delete(&m->bank_roots, actual) != 0) return -1;
+        if (fxm_mkdir(dst) != 0) return -1;
+    }
+    /* メモリの内容の写しを作り、新しいバンクのサンプルの一覧 (NEXT) に合わせてから書く。
+     * 残っている user/ のサンプルは新しいバンクへ取り込み、参照を bank/ に書き換える (SPEC §8) */
+    fxm_store_t *cs = (fxm_store_t *)malloc(sizeof *cs);
+    seq_store_t *cq = (seq_store_t *)malloc(sizeof *cq);
+    if (!cs || !cq) { free(cs); free(cq); return -1; }
+    *cs = m->store; *cq = m->seq;
+    fxm_store_set_dir(cs, dst); cs->readonly = 0;
+    seq_store_set_dir(cq, dst); cq->readonly = 0;
+    char sd[FXM_BANK_DIR_LEN + 16];
+    if (g_bank_flat_test) sd[0] = 0; else snprintf(sd, sizeof sd, "%s/samples", dst);
+    sfx_smp_scan(SFX_SMP_NEXT, sd);
+    int k = g_bank_flat_test ? 0 : store_rebase_samples(m, cs, dst, SFX_SMP_CUR, SFX_SMP_NEXT, 0);
+    int bad = 0;
+    sfx_smp_ctx_use(SFX_SMP_NEXT);
+    if (fxm_store_save(cs) != 0) bad = 1;
+    sfx_smp_ctx_use(SFX_SMP_CUR);
+    if (seq_store_save(cq) != 0) bad = 1;
+    free(cs); free(cq);
+    if (bad) return -1;
+    /* 開いているバンクの付け替えと、鳴っているパッチの値の付け替えはオーディオスレッドで (smp_remap_rt) */
+    m->smp_ov_patch = -1; m->smp_ov_rows = 0; m->smp_ov_all = 1;
+    m->smp_point_ref.root = FXM_BANK_USER;
+    snprintf(m->smp_point_ref.name, sizeof m->smp_point_ref.name, "%s", name);
+    m->smp_point_req = 1;
+    m->save_phase = (k < 0) ? 2 : 1;                /* 2 = サンプルの取り込みに失敗したものがある */
+    m->smp_remap_req = 1;
+    return 1;
+}
+
+static void sys_name_commit(fxm_t *m, const char *raw);
+/* UI スレッド (get_param "status") から。要求を 1 つ実行する */
+static void bank_pending_flush(fxm_t *m) {
+    if (m->bank_rec_dirty) { m->bank_rec_dirty = 0; sys_settings_save(m); }
+    /* 命名画面の OK: ここ (UI スレッド) で確定する (同名の確認にフォルダを読むため) */
+    if (m->name_commit_req) {
+        m->name_commit_req = 0;
+        if (m->name_active && m->name_for != NAME_FOR_NONE) sys_name_commit(m, m->name_buf);
+    }
+    /* 別のバンクへの Save の 2 段階目: オーディオスレッドの付け替えが済んだら完了 */
+    if (m->save_phase) {
+        if (m->smp_remap_req) return;
+        int failed = (m->save_phase == 2);
+        m->save_phase = 0;
+        memset(m->save_dirty, 0, sizeof m->save_dirty);
+        m->save_pending = 0; m->dirty = 0; m->seq_dirty = 0;
+        if (m->bank_rec_dirty) { m->bank_rec_dirty = 0; sys_settings_save(m); }
+        bank_msg_show(m, failed ? BMSG_SMP_ERR : BMSG_SAVED);
+        if (m->sys_level == 2) m->sys_level = 1;
+        m->leds_dirty = 1;
+        return;
+    }
+    if (m->bank_old_flush && !m->bank_req) bank_old_flush_step(m, 0);
+    int req = m->bank_req;
+    if (req == BREQ_NONE) return;
+    /* サンプルの取り込みの付け替え待ちの間は、一覧の NEXT を使う要求を次の回へ延ばす */
+    if (m->smp_remap_req && req != BREQ_SCAN) return;
+    m->bank_req = BREQ_NONE;
+    int ok = 1;
+    if (req == BREQ_SCAN) { bank_list_build(m); return; }
+    if (req == BREQ_LOAD) {
+        ok = bank_stage_load(m, &m->bank_req_ref, 0) == 0;
+    } else if (req == BREQ_COPY_LOAD) {
+        /* Factory を User/<name> としてコピーし、それをロードする */
+        char src[FXM_BANK_DIR_LEN];
+        ok = fxm_bank_dir(&m->bank_roots, m->bank_req_ref.root, m->bank_req_ref.name, src, sizeof src) == 0 &&
+             !bank_is_current(m, FXM_BANK_USER, m->bank_req_name) &&
+             fxm_bank_copy_to_user(&m->bank_roots, src, m->bank_req_name) == 0;
+        if (ok) {
+            fxm_bank_ref_t nr; nr.root = FXM_BANK_USER; snprintf(nr.name, sizeof nr.name, "%s", m->bank_req_name);
+            ok = bank_stage_load(m, &nr, 1) == 0;
+            /* Factory を User バンクとして保存してロード: 完了メッセージは "Bank Saved!" (ユーザー指定) */
+            if (ok && m->bank_stage) m->bank_stage->done_msg = BMSG_SAVED;
+        }
+    } else if (req == BREQ_SAVE) {
+        int r = bank_save_to(m, m->bank_req_name);
+        if (r == 1) return;                         /* 付け替え待ち。完了は上の save_phase で */
+        ok = (r == 0);
+        if (ok) bank_msg_show(m, BMSG_SAVED);
+    } else if (req == BREQ_RENAME) {
+        int cur = bank_is_current(m, FXM_BANK_USER, m->bank_req_ref.name);
+        ok = fxm_bank_user_rename(&m->bank_roots, m->bank_req_ref.name, m->bank_req_name) == 0;
+        if (ok && cur) {
+            bank_point_to(m, FXM_BANK_USER, m->bank_req_name);   /* settings.txt の記録も書き直す */
+            /* bank/ のサンプルの場所も変わる: 同じ内容の一覧を新しい場所で作り直し、オーディオスレッドで入れ替える */
+            if (!g_bank_flat_test && !m->bank_next_ready) {
+                if (m->bank_old_flush) bank_old_flush_step(m, 1);
+                char sd[FXM_BANK_DIR_LEN + 16];
+                bank_samples_dir(m, m->bank_dir, sd, sizeof sd);
+                sfx_smp_scan(SFX_SMP_NEXT, sd);
+                m->smp_ov_patch = -1; m->smp_ov_rows = 0; m->smp_ov_all = 0; m->smp_point_req = 0;
+                m->smp_remap_req = 1;
+            }
+        }
+        if (ok) bank_msg_show(m, BMSG_RENAMED);
+    } else if (req == BREQ_DELETE) {
+        ok = !bank_in_use(m, FXM_BANK_USER, m->bank_req_ref.name) &&
+             fxm_bank_user_delete(&m->bank_roots, m->bank_req_ref.name) == 0;
+        if (ok) bank_msg_show(m, BMSG_DELETED);
+    }
+    /* 終わったら File の項目へ戻る。失敗は通知する */
+    if (m->sys_level == 2) m->sys_level = 1;
+    if (!ok) dlg_notice(m, "Failed.", 0);
+    m->leds_dirty = 1;
+}
+
+/* ---- 命名画面 (v1.10.0 Phase 4、SPEC §6) -----------------------------------------------
+ * 8 列 × 4 行 = 32 セル。セル 0..25 = 文字 (ページで変わる)、26 = ページ送り ("...")、27〜29 = space (3 セル分の 1 つのキー)、
+ * 30 = 1 文字削除 ("<-")、31 = 確定 ("OK")。パッドは画面と同じ並び (上段の左から)。
+ * 操作: ジョグ = カーソル移動 / ジョグ押し込み・パッド = そのセルを入力 / "..." と Shift + ジョグ = ページ送り / Back = キャンセル。
+ * パッドはオーディオスレッドに届くので、ここではファイルに触らない (確定は name_commit_req を立てて UI スレッドへ)。 */
+#define NAME_N_PAGES   4
+#define NAME_N_CHARS   26
+#define NAME_CELL_PAGE 26
+#define NAME_CELL_SPACE 27
+#define NAME_CELL_BS   30
+#define NAME_CELL_OK   31
+static const char *const NAME_PAGES[NAME_N_PAGES] = {
+    "abcdefghijklmnopqrstuvwxyz",
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "0123456789",
+    "-_.()[]{}+=&%$#@!~^',;",          /* 禁止文字 / \ : * ? " < > | は並べない */
+};
+static const char *const NAME_PAGE_LABEL[NAME_N_PAGES] = { "abc", "ABC", "123", "#+=" };
+/* セルの文字 (0 = 空のセル / 文字のセルではない) */
+static char name_cell_char(int page, int cell) {
+    if (cell < 0 || cell >= NAME_N_CHARS || page < 0 || page >= NAME_N_PAGES) return 0;
+    return cell < (int)strlen(NAME_PAGES[page]) ? NAME_PAGES[page][cell] : 0;
+}
+/* ジョグが止まるセルか (空のセルは飛ばす。space は 27 だけ) */
+static int name_cell_stop(int page, int cell) {
+    if (cell < NAME_N_CHARS) return name_cell_char(page, cell) != 0;
+    return cell == NAME_CELL_PAGE || cell == NAME_CELL_SPACE || cell == NAME_CELL_BS || cell == NAME_CELL_OK;
+}
+static void name_set_page(fxm_t *m, int page) {
+    m->name_page = ((page % NAME_N_PAGES) + NAME_N_PAGES) % NAME_N_PAGES;
+    /* カーソルが空のセルになったら、そのページの最後の文字へ */
+    while (m->name_cur > 0 && !name_cell_stop(m->name_page, m->name_cur)) m->name_cur--;
+    m->leds_dirty = 1;
+}
+static void name_open(fxm_t *m, const char *initial) {
+    m->name_active = 1;
+    m->name_page = 0; m->name_cur = 0; m->name_commit_req = 0;
+    snprintf(m->name_buf, sizeof m->name_buf, "%.*s", FXM_BANK_NAME_MAX, initial ? initial : "");   /* 20 文字を超える既存名は先頭 20 文字 */
+    m->name_len = (int)strlen(m->name_buf);
+    m->leds_dirty = 1;
+}
+static void name_close(fxm_t *m) { m->name_active = 0; m->name_commit_req = 0; m->leds_dirty = 1; }
+/* セルを入力する (ジョグ押し込み / パッド) */
+static void name_cell_press(fxm_t *m, int cell) {
+    if (cell == 28 || cell == 29) cell = NAME_CELL_SPACE;
+    m->leds_dirty = 1;
+    if (cell == NAME_CELL_PAGE) { name_set_page(m, m->name_page + 1); return; }
+    if (cell == NAME_CELL_BS) { if (m->name_len > 0) m->name_buf[--m->name_len] = 0; return; }
+    if (cell == NAME_CELL_OK) {
+        /* 空 (空白だけも含む) では確定できない */
+        int any = 0;
+        for (int i = 0; i < m->name_len; i++) if (m->name_buf[i] != ' ') any = 1;
+        if (any) m->name_commit_req = 1;
+        return;
+    }
+    char c = (cell == NAME_CELL_SPACE) ? ' ' : name_cell_char(m->name_page, cell);
+    if (!c) return;                                   /* 空のセル */
+    if (m->name_len >= FXM_BANK_NAME_MAX) return;     /* 21 文字目は無視 */
+    if (c == '.' && m->name_len == 0) return;         /* 先頭の "." は無視 (隠しフォルダになる) */
+    m->name_buf[m->name_len++] = c;
+    m->name_buf[m->name_len] = 0;
+}
+static void name_jog_turn(fxm_t *m, int delta) {
+    if (m->shift_held) { name_set_page(m, m->name_page + (delta > 0 ? 1 : -1)); return; }   /* 1 ノッチで 1 ページ (巡回) */
+    int dir = delta > 0 ? 1 : -1, n = delta > 0 ? delta : -delta;
+    for (int k = 0; k < n; k++) {
+        int c = m->name_cur + dir;
+        while (c >= 0 && c <= NAME_CELL_OK && !name_cell_stop(m->name_page, c)) c += dir;
+        if (c < 0 || c > NAME_CELL_OK) break;          /* 両端で止まる */
+        m->name_cur = c;
+    }
+    m->leds_dirty = 1;
+}
+/* パッドの色 (ユーザー指定): 文字 = 白 / 空のセル = 消灯。固定のキーは、ユーザーが 2026-12-03 に示した 4 色を
+ * その並び順のまま "..." / space / "<-" / OK に割り当てる (#ABEA29 緑 / #FFBF46 黄 / #50ABCA 青 / #EA5B50 赤)。
+ * それぞれ最も近いパレット色を使う。(最初の指定は "..." = 黄・space = 緑だったが、画像の並び順どおりに、と訂正された) */
+#define NAME_RGB_PAGE  0xAB, 0xEA, 0x29
+#define NAME_RGB_SPACE 0xFF, 0xBF, 0x46
+#define NAME_RGB_BS    0x50, 0xAB, 0xCA
+#define NAME_RGB_OK    0xEA, 0x5B, 0x50
+static void name_render_leds(fxm_t *m) {
+    uint8_t col[FXM_N_PADS];
+    for (int i = 0; i < FXM_N_PADS; i++) {
+        if (i < NAME_N_CHARS)          col[i] = name_cell_char(m->name_page, i) ? fxm_led_white : fxm_led_off;
+        else if (i == NAME_CELL_PAGE)  col[i] = fxm_rgb_to_palette(NAME_RGB_PAGE);
+        else if (i == NAME_CELL_BS)    col[i] = fxm_rgb_to_palette(NAME_RGB_BS);
+        else if (i == NAME_CELL_OK)    col[i] = fxm_rgb_to_palette(NAME_RGB_OK);
+        else                           col[i] = fxm_rgb_to_palette(NAME_RGB_SPACE);
+    }
+    fxm_leds_render_keys(&m->leds, col);
+}
+
+/* 名前が決まった (命名画面の OK → bank_pending_flush から。テスト用の set_param "sys_name_test" も呼ぶ)。UI スレッドで */
+static void sys_name_commit(fxm_t *m, const char *raw) {
+    int why = m->name_for;
+    m->name_for = NAME_FOR_NONE;
+    name_close(m);
+    dlg_close(m);
+    if (why == NAME_FOR_NONE) return;
+    char name[FXM_BANK_NAME_LEN], line[24], actual[FXM_BANK_NAME_LEN];
+    if (!fxm_bank_name_trim(raw, name)) { dlg_notice(m, "Invalid name.", 0); return; }
+    int exists = fxm_bank_user_find_ci(&m->bank_roots, name, actual);
+    snprintf(m->dlg_name, sizeof m->dlg_name, "%s", name);
+    m->dlg_ref = m->name_ref;
+    if (why == NAME_FOR_RENAME) {
+        if (!strcmp(name, m->name_ref.name)) return;                       /* 変えていない */
+        int self = exists && !strcmp(actual, m->name_ref.name);            /* 大文字小文字だけの変更 */
+        if (exists && !self) {
+            /* 上書きで消えるのがカレントバンクなら不可 (Delete と同じ) */
+            if (bank_in_use(m, FXM_BANK_USER, actual)) { dlg_notice(m, "Load another bank", "first."); return; }
+            dlg_name_line(line, sizeof line, actual, "");
+            dlg_open(m, 1, DACT_RENAME, line, "exists. Overwrite?", 0);
+            return;
+        }
+        m->bank_req_ref = m->name_ref;
+        snprintf(m->bank_req_name, sizeof m->bank_req_name, "%s", name);
+        m->bank_req = BREQ_RENAME;
+        return;
+    }
+    /* Save to New / Factory からのコピー: 必ず確認する。同名があれば上書きの確認 */
+    int act = (why == NAME_FOR_SAVE_NEW) ? DACT_SAVE : DACT_COPY_LOAD;
+    if (exists && bank_in_use(m, FXM_BANK_USER, actual) && !(why == NAME_FOR_SAVE_NEW && bank_is_current(m, FXM_BANK_USER, actual))) {
+        dlg_notice(m, "Load another bank", "first."); return;              /* カレントバンクを消して作り直すことになるので不可 */
+    }
+    if (exists) {
+        dlg_name_line(line, sizeof line, actual, "");
+        dlg_open(m, 1, act, line, "exists. Overwrite?", 0);
+    } else {
+        dlg_name_line(line, sizeof line, name, "?");
+        dlg_open(m, 1, act, "Save as", line, 0);
+    }
+}
+/* 名前の入力を始める = 命名画面を開く。Rename は既存名が入った状態で開く (新規は空) */
+static void sys_name_begin(fxm_t *m, int why, const fxm_bank_ref_t *ref) {
+    m->name_for = why;
+    if (ref) m->name_ref = *ref;
+    name_open(m, (why == NAME_FOR_RENAME && ref) ? ref->name : "");
+}
+
+/* 一覧 (階層 2) でジョグを押し込んだ */
+static void sys_list_select(fxm_t *m) {
+    if (m->sys_list_cur < 0 || m->sys_list_cur >= m->sys_list_n) return;
+    const fxm_bank_ref_t ref = m->sys_list_row[m->sys_list_cur].ref;
+    int is_new = m->sys_list_row[m->sys_list_cur].is_new;
+    char line[24];
+    m->dlg_ref = ref;
+    snprintf(m->dlg_name, sizeof m->dlg_name, "%s", ref.name);
+    switch (m->sys_list_kind) {
+        case SYS_FILE_LOAD:
+            if (ref.root == FXM_BANK_FACTORY) {
+                /* 「このバンクは自動保存されません。User バンクとして保存し直しますか？」(SPEC §3)。画面のフォントは英数字だけ */
+                dlg_open(m, 1, DACT_FACTORY, "This bank is", "Protected. Save as", "a User bank?");   /* 文言はユーザー指定 (2026-12-03) */
+            } else {
+                m->bank_req_ref = ref; m->bank_req = BREQ_LOAD;
+            }
+            break;
+        case SYS_FILE_SAVE:
+            if (is_new) { sys_name_begin(m, NAME_FOR_SAVE_NEW, 0); break; }
+            if (!bank_is_current(m, ref.root, ref.name) && bank_in_use(m, ref.root, ref.name)) { dlg_notice(m, "Load another bank", "first."); break; }
+            dlg_name_line(line, sizeof line, ref.name, "?");
+            dlg_open(m, 1, DACT_SAVE, "Overwrite", line, 0);
+            break;
+        case SYS_FILE_RENAME:
+            if (!bank_is_current(m, ref.root, ref.name) && bank_in_use(m, ref.root, ref.name)) { dlg_notice(m, "Load another bank", "first."); break; }
+            sys_name_begin(m, NAME_FOR_RENAME, &ref);
+            break;
+        case SYS_FILE_DELETE:
+            if (bank_in_use(m, ref.root, ref.name)) { dlg_notice(m, "Load another bank", "first."); break; }
+            dlg_name_line(line, sizeof line, ref.name, "?");
+            dlg_open(m, 1, DACT_DELETE, "Delete", line, 0);
+            break;
+        default: break;
+    }
+}
+/* ダイアログで決定した。ok = 1: OK / 0: Cancel (Back も Cancel) */
+static void sys_dlg_decide(fxm_t *m, int ok) {
+    int type = m->dlg_type, act = m->dlg_act;
+    dlg_close(m);
+    if (type == 2) { m->name_for = NAME_FOR_NONE; return; }      /* 通知は閉じるだけ */
+    if (act == DACT_FACTORY) {
+        /* OK → 名前を付けて User バンクとして作り、それをロード。Cancel / Back → 何もせず一覧へ戻る
+         * (ユーザー指定 2026-12-02: 保存先の無い状態を作らない。SPEC §3 の「Cancel → 読み取り専用でロード」は廃止) */
+        if (ok) sys_name_begin(m, NAME_FOR_FACTORY_COPY, &m->dlg_ref);
+        return;
+    }
+    if (!ok) return;
+    snprintf(m->bank_req_name, sizeof m->bank_req_name, "%s", m->dlg_name);
+    m->bank_req_ref = m->dlg_ref;
+    if (act == DACT_SAVE)           m->bank_req = BREQ_SAVE;
+    else if (act == DACT_RENAME)    m->bank_req = BREQ_RENAME;
+    else if (act == DACT_DELETE)    m->bank_req = BREQ_DELETE;
+    else if (act == DACT_COPY_LOAD) m->bank_req = BREQ_COPY_LOAD;
+}
+
 static void *fxm_create(const char *module_dir, const char *config_json) {
     (void)config_json;
     fxm_t *m = (fxm_t *)calloc(1, sizeof(fxm_t));
@@ -2409,8 +3466,24 @@ static void *fxm_create(const char *module_dir, const char *config_json) {
     }
     pool_init(m);
 
-    fxm_store_init(&m->store, m->module_dir);
-    fxm_store_load(&m->store);             /* 無ければ空パッチ群のまま */
+    /* v1.10.0: パッチとシーケンスはバンクのフォルダから読む。どのバンクかは bank_boot が決める */
+    int bank_rec_dirty = bank_boot(m);
+    /* Sampler のサンプルの一覧 (bank → user → factory) を、開くバンクで作ってからパッチを読む (Phase 5) */
+    m->smp_ov_patch = -1;
+    {
+        char sd[FXM_BANK_DIR_LEN + 16];
+        bank_samples_dir(m, m->bank_dir, sd, sizeof sd);
+        sfx_smp_scan(SFX_SMP_CUR, sd);
+        sfx_smp_ctx_use(SFX_SMP_CUR);
+    }
+    fxm_store_init(&m->store, m->bank_dir[0] ? m->bank_dir : m->module_dir);
+    m->store.readonly = m->bank_ro;
+    if (m->bank_dir[0]) fxm_store_load(&m->store);   /* 無ければ空パッチ群のまま */
+    /* 初回シードで作ったバンク: 残っている user/ のサンプルを取り込む (SPEC §8「バンクをコピーするとき」) */
+    if (m->bank_boot == FXM_BANK_BOOT_SEEDED && store_rebase_samples(m, &m->store, m->bank_dir, SFX_SMP_CUR, SFX_SMP_CUR, 1) < 0)
+        bank_msg_show(m, BMSG_SMP_ERR);
+    /* 初回シードで Factory01 が無かった: 既定のパッチ 32 個を書いて、次の起動でもバンクとして見えるようにする */
+    if (m->bank_boot == FXM_BANK_BOOT_SEEDED_EMPTY) fxm_store_save(&m->store);
     m->cur_patch = 0;
     m->work = m->store.patches[0];
     prepare_patch_pool(m, &m->work);
@@ -2459,17 +3532,24 @@ static void *fxm_create(const char *module_dir, const char *config_json) {
     m->held_pad = -1;
     m->pad_step_head = -1;
     m->pad_stack_n = 0;
-    seq_store_init(&m->seq, m->module_dir);
+    seq_store_init(&m->seq, m->bank_dir[0] ? m->bank_dir : m->module_dir);
+    m->seq.readonly = m->bank_ro;
     /* System Settings の既定値は必ず読み込みの「前」に置く。
      * v1.9.27〜30 は clock_out_user = 1 を読み込みの後に書いていて、MIDI Clock Out を Off で保存しても
      * 再起動すると On に戻っていた (v1.9.31 で修正) */
     m->clock_out_user = 1;     /* 既定 On */
-    m->line_in_user = 0;       /* 既定 Off (v1.9.31) */
+    m->line_in_user = 1;       /* 既定 On (v1.11.0 でユーザー指示により Off から変更。v1.9.31〜v1.10.0 は Off) */
+    m->ng_thr_k = 0; m->ng_atk_k = NG_ATK_DEF; m->ng_hold_k = NG_HOLD_DEF; m->ng_rel_k = NG_REL_DEF;   /* Noise Gate: 既定 Off */
+    m->bpm_auto = 1;           /* BPM は auto が既定 (v1.11.0、ユーザー仕様)。settings.txt の bpm_auto があればそれ */
     m->osc_vol_db = 0;         /* OSC 音量オフセット: 起動のたびに 0dB (保存しない。v1.9.38) */
     m->osc_vol_g = 1.f;
     sys_settings_load(m);      /* System Settings を復元 */
+    { const subfx_class_t *gc = subfx_find("gate"); m->ng_fx = gc ? gc->create((int)m->sr) : 0; ng_apply(m); }
+    /* 記録と違うバンクを開いた (記録なし / 消えていた / 初回シード) なら、開いたバンクを記録する。
+     * 他の項目を既定値で上書きしないよう、必ず sys_settings_load の後で */
+    if (bank_rec_dirty) sys_settings_save(m);
     poll_move_clock_output(m, 1);   /* Move 本体の MIDI Clock Out を起動時に 1 度読む (v1.9.27) */
-    seq_store_load(&m->seq);
+    if (m->bank_dir[0]) seq_store_load(&m->seq);   /* sequences/ が無いバンクは初期状態のまま (SPEC §1) */
     m->seq_index = 0;
     m->seq_oneshot = -1;
     m->seq_oneshot_pending = -1;
@@ -2497,6 +3577,10 @@ static void *fxm_create(const char *module_dir, const char *config_json) {
     m->leds_dirty = 1;
     logf_host(m, "freakytweaker: create_instance ok (sr=%d fpb=%d dir=%s)",
               m->sr, m->fpb, m->module_dir);
+    if (!g_bank_flat_test)
+        logf_host(m, "freakytweaker: bank %s/%s (boot=%d ro=%d) dir=%s",
+                  m->bank_root == FXM_BANK_NONE ? "-" : fxm_bank_root_name(m->bank_root),
+                  m->bank_name, m->bank_boot, m->bank_ro, m->bank_dir);
     return m;
 }
 
@@ -2507,10 +3591,15 @@ static void fxm_destroy(void *inst) {
     if (m->seq_dirty) seq_store_save(&m->seq);
     fxm_leds_clear_all(&m->leds);
     looper_free(&m->looper);
+    { const subfx_class_t *gc = subfx_find("gate"); if (gc && m->ng_fx) gc->destroy(m->ng_fx); m->ng_fx = 0; }
     /* 終了: 未保存があれば書く (もう音は出ないので構わない) */
     store_writeback(m);
     for (int i = 0; i < FXM_N_PATCHES; i++)
         if (m->save_dirty[i] || m->save_pending) fxm_store_save_one(&m->store, i);
+    /* バンクを入れ替えた直後に終了した場合: 前のバンクの未保存ぶんも書く */
+    if (m->bank_old_flush) bank_old_flush_step(m, 1);
+    if (m->bank_rec_dirty) sys_settings_save(m);
+    free(m->bank_stage);
     pool_destroy_all(m);
     free(m->histL); free(m->histR);
     for (int r = 0; r < FXM_N_ROWS; r++) { free(m->rowHistL[r]); free(m->rowHistR[r]); }
@@ -2546,6 +3635,14 @@ static void fxm_handle_midi(fxm_t *m, const uint8_t *msg, int len, int source) {
     uint8_t type = status & 0xF0;
     uint8_t d1 = msg[1], d2 = msg[2];
 
+    /* 完了メッセージ ("Bank Loaded!" など) は、ボタン / パッドを押したら消す (ユーザー指定)。押したボタンの動作はそのまま行う。
+     * エンコーダの回転 (ノブ CC71〜78 / ジョグ) とノブのタッチ (ノート 0〜9) は「ボタンを押した」に数えない */
+    if (m->bank_msg && source == MOVE_MIDI_SOURCE_INTERNAL && d2 > 0 &&
+        ((type == 0x90 && d1 >= 10) || (type == 0xB0 && !(d1 >= CC_KNOB1 && d1 <= CC_KNOB8) && d1 != CC_JOG))) {
+        m->bank_msg = BMSG_NONE;
+        m->leds_dirty = 1;
+    }
+
     if (source != MOVE_MIDI_SOURCE_INTERNAL) {
         /* external/host: FX Amount CC のみ拾う (EXTERNAL=2, HOST=3) */
         if (type == 0xB0 && d1 >= (uint8_t)m->ext_cc && d1 <= (uint8_t)m->ext_cc + 3)
@@ -2554,6 +3651,19 @@ static void fxm_handle_midi(fxm_t *m, const uint8_t *msg, int len, int source) {
     }
 
     /* --- internal (Move hardware) --- */
+    /* 命名画面の間、パッドはキー (画面のグリッドと 1 対 1)。パンチインやパッチ選択はしない。
+     * 確認ダイアログ / 通知が重なっている間は何も入力しない */
+    if (m->sys_menu && m->name_active && (type == 0x90 || type == 0x80) && d1 >= FXM_PAD_BASE && d1 < FXM_PAD_BASE + FXM_N_PADS) {
+        int row = 0, col = 0;
+        if (type == 0x90 && d2 > 0 && !m->dlg_type && fxm_note_to_rowcol(d1, &row, &col)) {
+            int c = row * 8 + col;
+            if (c == 28 || c == 29) c = NAME_CELL_SPACE;
+            /* パッドで入力したら、画面のカーソルもそのセルへ動かす (ユーザー指定 2026-12-03)。空のセルへは動かさない */
+            if (name_cell_stop(m->name_page, c)) m->name_cur = c;
+            name_cell_press(m, c);
+        }
+        return;
+    }
     /* ステップボタンは機種/経路によって CC でも Note でも来る。
      * パッドが Note 68-99 なのと同じ扱いで、Note 16-31 も受け付ける。 */
     if ((type == 0x90 || type == 0x80) && d1 >= CC_STEP1 && d1 <= CC_STEP16) {
@@ -2618,20 +3728,6 @@ static void fxm_handle_midi(fxm_t *m, const uint8_t *msg, int len, int source) {
             /* Delete + タッチ = そのパラメータを初期値へ (編集画面のみ) */
             if (m->delete_held && d1 < 7 && (m->edit_row >= 0 || m->common_row >= 0))
                 reset_param_to_default(m, (int)d1);
-            /* System Settings も同じ操作で初期値へ戻す (v1.9.28)。
-             * K1 Seq Mode = Standard / K2 Punch-In Qntz = Off / K3 MIDI Clock Delay = +0ms / K4 MIDI Clock Out = On */
-            if (m->delete_held && m->sys_menu && d1 < 7) {
-                /* v1.9.43 の並び: K1 Seq Mode / K2 Line In / K3 MIDI Clock Out / K4 MIDI Clock Delay / K5 Punch-In Quantize / K6 Automation Slew */
-                int changed = 0;
-                if (d1 == 0 && m->seq_mode_direct)      { m->seq_mode_direct = 0; changed = 1; }
-                else if (d1 == 1 && m->line_in_user)    { m->line_in_user = 0; changed = 1; }
-                else if (d1 == 2 && !m->clock_out_user) { m->clock_out_user = 1; clock_out_update(m); changed = 1; }
-                else if (d1 == 3 && m->clock_delay_ms)  { m->clock_delay_ms = 0; changed = 1; }
-                else if (d1 == 4 && m->punch_quantize)  { m->punch_quantize = 0; m->punch_q_want = -1;
-                                                          m->punch_q_off_next = 0; m->punch_q_on = 0; changed = 1; }
-                else if (d1 == 5 && m->slew_k)          { m->slew_k = 0; changed = 1; }
-                if (changed) { sys_settings_save(m); m->leds_dirty = 1; }
-            }
             return;
         }
         handle_pad_press(m, d1);
@@ -2772,17 +3868,25 @@ static void fxm_handle_midi(fxm_t *m, const uint8_t *msg, int len, int source) {
             }
         }
 
-        /* ---- System Menu 中の入力 (Looper Settings と同じ扱い) ---- */
+        /* ---- System Settings 中の入力 (v1.10.0 Phase 2: ジョグだけで操作する。SPEC §4) ----
+         *   ジョグ回転 = 項目移動 / 値の変更、ジョグ押し込み = 決定 / 値編集の開始・確定、Back = 1 階層戻る (最上段で閉じる)、
+         *   Delete + ジョグ押し込み = 既定値へ。ノブ 1〜8 と + / − での操作は廃止 (ノブは FX Amount だけが従来どおり効く)。
+         *   それ以外のボタンは従来どおり「閉じるだけ」(そのボタンの動作はしない)。ヘルプ (Mute) / Delete / Shift は閉じない */
         if (m->sys_menu && type == 0xB0) {
+            if (d1 == CC_JOG) { sys_jog_turn(m, decode_rel(d2)); return; }
+            if (m->jog_click_cc >= 0 && d1 == (uint8_t)m->jog_click_cc) {
+                if (d2 > 0) sys_jog_press(m);
+                return;                       /* タップテンポ / 長押し (BPM auto) にはしない */
+            }
+            if (d1 == CC_BEHAVIOUR && d2 > 0) { sys_back(m); return; }
             int is_knob  = (d1 >= 71 && d1 <= 78);
-            int is_jog   = (d1 == CC_JOG);
             int is_help  = (d1 == CC_HELP);
-            /* Delete は「Delete + K1〜4 で初期値へ」の修飾キーなので閉じない (v1.9.28。Common / Morph 画面と同じ) */
-            int is_delete = (d1 == CC_DELETE);
-            /* ノブに触れながらの + / − は値の操作なので閉じない (v1.9.9) */
-            int is_step  = ((d1 == CC_UP || d1 == CC_DOWN) && m->touched_knob >= 0 && m->touched_knob < 7);
-            if (!is_knob && !is_jog && !is_help && !is_delete && !is_step && d2 > 0) {
-                m->sys_menu = 0;
+            int is_delete = (d1 == CC_DELETE);   /* Delete + ジョグ押し込みの修飾キー */
+            int is_shift = (d1 == CC_SHIFT);     /* Shift + Mute で閉じるための修飾キー */
+            if (!is_knob && !is_help && !is_delete && !is_shift && d2 > 0) {
+                m->sys_menu = 0; m->sys_edit = 0;
+                m->dlg_type = 0; m->name_for = 0; m->name_active = 0; m->name_commit_req = 0;
+                if (m->sys_level == 2) m->sys_level = 1;
                 m->leds_dirty = 1;
                 return;
             }
@@ -2797,6 +3901,9 @@ static void fxm_handle_midi(fxm_t *m, const uint8_t *msg, int len, int source) {
             int is_help  = (d1 == CC_HELP);
             if (!is_knob && !is_jog && !is_help && d2 > 0) {
                 m->looper_settings = 0;
+                /* v1.10.0 (ユーザー仕様): Shift + Mute は Looper Settings からでも System Settings へ。
+                 * Shift は従来どおりここで閉じて飲み込むので、「その Shift がまだ押されている」ことだけ覚える */
+                if (d1 == CC_SHIFT) m->ls_shift = 1;
                 m->leds_dirty = 1;
                 return;
             }
@@ -2980,6 +4087,7 @@ static void fxm_handle_midi(fxm_t *m, const uint8_t *msg, int len, int source) {
             }
             case CC_SHIFT:
                 m->shift_held = d2 > 0;
+                m->ls_shift = 0;
                 if (!m->shift_held) m->shift_turned = 0;
                 m->leds_dirty = 1;
                 return;
@@ -3040,10 +4148,27 @@ static void fxm_handle_midi(fxm_t *m, const uint8_t *msg, int len, int source) {
             case CC_HELP:
                 m->back_held = d2 > 0;
                 if (d2 > 0) {
-                    if (m->shift_held) {
-                        /* Shift + Mute = System Menu の開閉 (v1.3.1)。
+                    if (m->shift_held || m->ls_shift) {
+                        /* ls_shift = Looper Settings を Shift で閉じた直後 (その Shift は押されたまま)。
+                         * Shift + Mute = System Menu の開閉 (v1.3.1)。
                          * Shift + STEP2 だとパターン 2 を選べなくなるので移した。 */
                         m->sys_menu = !m->sys_menu; m->ka_patch = -1;
+                        if (m->sys_menu) {
+                            /* v1.10.0 (ユーザー仕様): どの画面にいても、元の画面の状態を消して System Settings へ移る。
+                             * 閉じても元の画面 (FX Select / Morph Param Edit / Common / Looper Settings) へは戻らない。
+                             * Edit Mode / Patch Mode の別 (patch_mode) はそのまま */
+                            m->fxsel_row = -1;
+                            if (m->edit_row >= 0) { m->edit_row = -1; save_now(m); }   /* Session で抜けるときと同じ */
+                            m->common_row = -1;
+                            m->range_row = -1; m->range_start_tmp = -1;
+                            m->list_open = 0;
+                            m->looper_settings = 0;
+                            m->leds_dirty = 1;
+                        }
+                        m->ls_shift = 0;
+                        m->sys_edit = 0;      /* 階層とカーソルは覚えたまま。値の編集だけは終える */
+                        m->dlg_type = 0; m->name_for = 0; m->name_active = 0; m->name_commit_req = 0;
+                        if (m->sys_level == 2) m->sys_level = 1;   /* バンク一覧は覚えない (中身が変わりうる) */
                     } else {
                         /* 押すたびにヘルプの開閉を切り替える。位置は保持する。 */
                         m->help_open = !m->help_open;
@@ -3863,6 +4988,8 @@ static void seq_advance(fxm_t *m, int frames) {
         }
 
         if (step == 0) {
+            /* バンクのロード待ち: 次の小節の頭 = ここで入れ替える (この後の処理は新しいバンクのパターンで進む) */
+            if (m->bank_next_ready) bank_swap_rt(m);
             looper_on_seq_start(&m->looper);     /* 予約されていれば録音開始 */
             if (m->seq_switch_pending >= 0) {    /* Standard: 1 周の頭でパターン切替 */
                 m->seq_index = m->seq_switch_pending;
@@ -4009,6 +5136,11 @@ static void fxm_process_block(void *inst, int16_t *io, int frames) {
      * 手動でパッドを押している間は手動が勝つ (押下スタックが空でないとき)。
      * それ以外はシーケンスが有効なパッチを決める。
      * ステップが空の区間は素通し。 */
+    /* バンクのロード待ち (2 段階目): 止まっているとき (と Audition 中) はすぐ入れ替える。
+     * 走行中は seq_advance が次の小節の頭で入れ替える。Play で止めた場合も、次のブロックのここで入る */
+    if (m->bank_next_ready && (!m->seq_running || m->step_audition >= 0)) bank_swap_rt(m);
+    /* サンプルを取り込んだ / 別のバンクへ Save した: 一覧が替わるので、値を付け替える (Phase 5) */
+    if (m->smp_remap_req) smp_remap_rt(m);
     seq_advance(m, frames);
     /* Automation Slew の移動を進める (ブロック単位。値はこのあと apply_mapped_params で使う) */
     for (int i = 0; i < 4; i++) {
@@ -4248,16 +5380,24 @@ static void fxm_process_block(void *inst, int16_t *io, int frames) {
     }
 
 
-    /* Line In を合流させる (System Settings の Line In = On のときだけ。既定 Off)。
+    /* Line In を合流させる (System Settings の Line In = On のときだけ。既定は v1.11.0 から On)。
      * 【経緯】v1.9.27 までは常に合流させていたが、Move の Sampling 画面のモニターを On にしていると外部入力は既に
      * 最終ミックスに入っていて、同じ音が 2 回足された (約 +5dB。ユーザーの実機)。v1.9.28 で削除し、v1.9.31 で
      * 「モニターを使わずにモジュールで入力を拾いたい」ときのための設定として戻した (ユーザー指示)。
      * ケーブル接続を検出しているときだけ混ぜる (未接続時の audio_in は内蔵マイクで、スピーカーとフィードバックするため) */
     if (m->line_in_user && m->line_in_ok && m->host && m->host->mapped_memory) {
         const int16_t *in = (const int16_t *)(m->host->mapped_memory + m->host->audio_in_offset);
+        if (m->ng_thr_k > 0 && m->ng_fx) {
+            /* Noise Gate (v1.11.0): Line In の音だけをゲートに通してから足す。Off (ng_thr_k == 0) のときは通さない */
+            const subfx_class_t *gc = subfx_find("gate");
+            for (int n = 0; n < frames; n++) { m->ngL[n] = in[2 * n] * k; m->ngR[n] = in[2 * n + 1] * k; }
+            if (gc) gc->process(m->ng_fx, m->ngL, m->ngR, frames);
+            for (int n = 0; n < frames; n++) { m->dryL[n] += m->ngL[n]; m->dryR[n] += m->ngR[n]; }
+        } else {
         for (int n = 0; n < frames; n++) {
             m->dryL[n] += in[2 * n] * k;
             m->dryR[n] += in[2 * n + 1] * k;
+        }
         }
     }
 
@@ -4733,6 +5873,10 @@ static void fxm_process_block(void *inst, int16_t *io, int frames) {
 
     /* LEDs */
     if (m->leds_dirty) {
+        /* 命名画面の間はパッドをキーとして光らせる (Phase 4) */
+        if (m->sys_menu && m->name_active) {
+            name_render_leds(m);
+        } else
         /* FX SELECT表示中はパッドも通常表示にする (画面とパッドの不一致を防ぐ) */
         if ((m->session_held || m->patch_mode) && m->fxsel_row < 0) {
             /* 表示用に現在パッチの最新状態を反映してから描画 */
@@ -4825,6 +5969,9 @@ static void fxm_set_param(void *inst, const char *key, const char *val) {
         if (v >= 0.5f && v <= 0.75f) m->swing = v;
     } else if (strcmp(key, "bpm") == 0) {
         fxm_clock_set_internal_bpm(&m->clk, (float)atof(val));
+    } else if (strcmp(key, "sys_name_test") == 0) {
+        /* テスト用: 名前の入力待ち (Save to New / Rename / Factory からのコピー) に名前を渡す。命名画面は Phase 4 */
+        if (m->name_for != NAME_FOR_NONE) sys_name_commit(m, val);     /* 命名画面を通さずに確定する */
     } else if (strcmp(key, "jog_click_cc") == 0) {
         int cc = atoi(val);
         if (cc >= 0 && cc <= 127) m->jog_click_cc = cc;
@@ -4881,7 +6028,7 @@ static int build_status(fxm_t *m, char *buf, int buflen) {
     /* Sampler のファイル一覧 (全画面表示用)。開いているときだけ中身を出す。
      * {"cur":N,"n":M,"items":[...]} で、items は cur の前後 7 件ぶん。 */
     char listjs[640] = "null";
-    if (m->list_open && m->common_row >= 0) {
+    if (m->list_open && m->common_row >= 0 && !m->sys_menu) {   /* v1.10.0: System Settings が上に出ている間は出さない */
         int idx = m->active_fx[m->common_row];
         void *fx = (idx >= 0) ? m->fx_pool[m->common_row][idx] : 0;
         const subfx_class_t *c = (idx >= 0) ? subfx_get(idx) : 0;
@@ -4931,6 +6078,44 @@ static int build_status(fxm_t *m, char *buf, int buflen) {
             }
         }
     }
+    /* バンク一覧 (System Settings の階層 2、Phase 3)。Sampler の一覧と同じ形 (見出し = "Factory/" "User/"、その下に字下げ)。
+     * 今のバンクには "*" を付ける。7 行の窓で切り出し、選択中の行を sel で渡す */
+    if (m->sys_menu && m->sys_level == 2) {
+        int n = m->sys_list_n, cur = m->sys_list_cur;
+        int row_of_cur = 0, total_rows = 0, prev_root = -99;
+        for (int i = 0; i < n; i++) {
+            if (m->sys_list_row[i].ref.root != prev_root) { total_rows++; prev_root = m->sys_list_row[i].ref.root; }
+            if (i == cur) row_of_cur = total_rows;
+            total_rows++;
+        }
+        int first_row = row_of_cur - 3;
+        if (first_row > total_rows - 7) first_row = total_rows - 7;
+        if (first_row < 0) first_row = 0;
+        int lo = snprintf(listjs, sizeof listjs, "{\"cur\":%d,\"n\":%d,\"sel\":%d,\"title\":\"%s\",\"items\":[",
+                          cur, n, n > 0 ? row_of_cur - first_row : -1, sys_item_name(m->sys_list_kind));
+        int wrote = 0, row = 0; prev_root = -99;
+        for (int i = 0; i < n && wrote < 7; i++) {
+            if (m->sys_list_row[i].ref.root != prev_root) {
+                prev_root = m->sys_list_row[i].ref.root;
+                if (row >= first_row && wrote < 7) {
+                    lo += snprintf(listjs + lo, sizeof(listjs) - (size_t)lo, "%s\"%s/\"", wrote ? "," : "", fxm_bank_root_name(prev_root));
+                    wrote++;
+                }
+                row++;
+            }
+            if (row >= first_row && wrote < 7) {
+                char nm[24];
+                if (m->sys_list_row[i].is_new) snprintf(nm, sizeof nm, "  <Save to New>");
+                else snprintf(nm, sizeof nm, " %c%.19s", bank_is_current(m, m->sys_list_row[i].ref.root, m->sys_list_row[i].ref.name) ? '*' : ' ',
+                              m->sys_list_row[i].ref.name);
+                for (char *q = nm; *q; q++) if (*q == '"' || *q == '\\') *q = '_';
+                lo += snprintf(listjs + lo, sizeof(listjs) - (size_t)lo, "%s\"%s\"", wrote ? "," : "", nm);
+                wrote++;
+            }
+            row++;
+        }
+        snprintf(listjs + lo, sizeof(listjs) - (size_t)lo, "]}");
+    }
     char touch[96] = "null";
     if (m->touched_knob >= 0 && m->edit_row >= 0) {
         /* タッチ中ノブの現在エンドポイント値を表示用に整形。
@@ -4941,7 +6126,7 @@ static int build_status(fxm_t *m, char *buf, int buflen) {
         knob_value_text(m, m->touched_knob, &v, vs, sizeof(vs));
         snprintf(touch, sizeof(touch), "{\"knob\":%d,\"value\":\"%s\"}", m->touched_knob + 1, vs);
     } else if (m->touched_knob >= 0 && m->touched_knob < 7 &&
-               (m->common_row >= 0 || m->sys_menu || m->looper_settings || m->ka_patch >= 0)) {
+               (m->common_row >= 0 || m->looper_settings || m->ka_patch >= 0)) {
         /* Common / System Settings / Looper Settings でも、触れているノブの行に
          * カーソルを出す (v1.6.3)。値は一覧側 (pvals) に出ているので knob だけ渡す。 */
         snprintf(touch, sizeof(touch), "{\"knob\":%d,\"value\":\"\"}", m->touched_knob + 1);
@@ -4994,20 +6179,33 @@ static int build_status(fxm_t *m, char *buf, int buflen) {
 
     char pnames[320] = "", pvals[320] = "", pnorm[192] = "";
 
-    /* System Menu (Shift + STEP2) の表示 */
+    /* System Settings の表示 (v1.10.0 Phase 2): いまの階層の行。最上段 = カテゴリ名 (値なし)、その下 = 項目名と値
+     * (File 配下の動作は値なし)。pnorm は出さない (ノブを使わないので、ノブの LED は点けない) */
     if (m->sys_menu) {
-        /* v1.9.43: 並べ替え + "Punch-In Qntz" → "Punch-In Quantize" + Automation Slew (ユーザー指定) */
-        char slew_s[16];
-        slew_format(m->slew_k, slew_s, sizeof slew_s);
-        snprintf(pnames, sizeof(pnames), "\"Seq Mode\",\"Line In\",\"MIDI Clock Out\",\"MIDI Clock Delay\",\"Punch-In Quantize\",\"Automation Slew\"");
-        snprintf(pvals, sizeof(pvals), "\"%s\",\"%s\",\"%s\",\"%+dms\",\"%s\",\"%s\"",
-                 m->seq_mode_direct ? "DirectJump" : "Standard",
-                 m->line_in_user ? "On" : "Off", m->clock_out_user ? "On" : "Off", m->clock_delay_ms,
-                 (const char *[]){ "Off", "1/16", "1/8", "1/4", "1/2", "1bar" }
-                     [m->punch_quantize < 0 ? 0 : (m->punch_quantize > 5 ? 5 : m->punch_quantize)],
-                 slew_s);
-        snprintf(pnorm, sizeof(pnorm), "%d,%d,%d,%.3f,%.3f,%.3f", m->seq_mode_direct, m->line_in_user, m->clock_out_user,
-                 (double)(m->clock_delay_ms + 100) / 200.0, (double)m->punch_quantize / 5.0, (double)m->slew_k / 200.0);
+        int no = 0, vo = 0;
+        if (m->sys_level == 2) {
+            /* バンク一覧は list で渡す */
+        } else if (m->sys_level == 0) {
+            for (int i = 0; i < SYS_N_CATS; i++) {
+                no += snprintf(pnames + no, sizeof(pnames) - (size_t)no, "%s\"%s\"", i ? "," : "", SYS_CATS[i].name);
+                vo += snprintf(pvals + vo, sizeof(pvals) - (size_t)vo, "%s\"\"", i ? "," : "");
+            }
+        } else if (m->sys_sub) {
+            for (int i = 0; i < SYS_NG_N; i++) {
+                char v[24];
+                sys_item_value(m, SYS_NG_THR + i, v, sizeof v);
+                no += snprintf(pnames + no, sizeof(pnames) - (size_t)no, "%s\"%s\"", i ? "," : "", sys_item_name(SYS_NG_THR + i));
+                vo += snprintf(pvals + vo, sizeof(pvals) - (size_t)vo, "%s\"%s\"", i ? "," : "", v);
+            }
+        } else {
+            const sys_cat_t *c = &SYS_CATS[m->sys_cat];
+            for (int i = 0; i < c->n; i++) {
+                char v[24];
+                sys_item_value(m, c->items[i], v, sizeof v);
+                no += snprintf(pnames + no, sizeof(pnames) - (size_t)no, "%s\"%s\"", i ? "," : "", sys_item_name(c->items[i]));
+                vo += snprintf(pvals + vo, sizeof(pvals) - (size_t)vo, "%s\"%s\"", i ? "," : "", v);
+            }
+        }
     }
     /* Knob Assign 画面 (Shift + パッド、v1.9.42): 行 = "N:FX 名"、値 = "K5"〜"K8" */
     if (m->ka_patch >= 0 && !m->sys_menu) {
@@ -5021,8 +6219,10 @@ static int build_status(fxm_t *m, char *buf, int buflen) {
             zo += snprintf(pnorm + zo, sizeof(pnorm) - (size_t)zo, "%s%.3f", r ? "," : "", (double)(k - 4) / 3.0);
         }
     }
-    /* Looper Settings 画面 (Shift + Loop) の表示 */
-    if (m->looper_settings) {
+    /* Looper Settings 画面 (Shift + Loop) の表示。
+     * v1.10.0: System Settings を開いている間は書かない (下の一覧も同じ)。ui.js は System Settings を先に描くので、
+     * ここで pnames / pvals を書き換えると「System Settings の枠に別の画面の項目」が出てしまう (実機報告) */
+    if (m->looper_settings && !m->sys_menu) {
         static const char *MODEN[2] = { "Repitch", "Stretch" };
         snprintf(pnames, sizeof(pnames), "\"Loop Len\",\"Mode\",\"Fade\"");
         snprintf(pvals, sizeof(pvals), "\"%dbar\",\"%s\",\"%.0f%%\"",
@@ -5037,7 +6237,7 @@ static int build_status(fxm_t *m, char *buf, int buflen) {
     }
     /* EDIT (Start/End) は Common を除いた一覧、Common 画面は Common だけの一覧。
      * どちらも K1.. がその一覧の並び順に対応する。 */
-    int list_row = (m->ka_patch >= 0) ? -1 : (m->common_row >= 0) ? m->common_row : m->edit_row;
+    int list_row = (m->sys_menu || m->ka_patch >= 0) ? -1 : (m->common_row >= 0) ? m->common_row : m->edit_row;
     int list_common = (m->common_row >= 0);
     int et_fx = (list_row >= 0) ? subfx_index_of(et->rows[list_row].fx_id) : -1;
     if (list_row >= 0 && et_fx >= 0) {
@@ -5081,7 +6281,7 @@ static int build_status(fxm_t *m, char *buf, int buflen) {
                 n++;
             }
         }
-    } else if (m->edit_row == 0) {
+    } else if (m->edit_row == 0 && !m->sys_menu) {
         /* FX未アサインの原音行: 音量のみ */
         const fxm_row_t *rw = &et->rows[0];
         float v = (m->edit_endpoint == 0) ? rw->start_val[0] : rw->end_val[0];
@@ -5090,6 +6290,43 @@ static int build_status(fxm_t *m, char *buf, int buflen) {
         snprintf(pnorm, sizeof(pnorm), "%.3f", v);
     }
 
+    /* System Settings の位置 (v1.10.0 Phase 2): "sys":[階層, カテゴリ, その階層のカーソル, 値を編集中か]。
+     * **開いている間だけ出す**: status は約 1KB あり、常に足すと 1024 バイトの受け側で末尾の rows が切れる
+     * (テストの多くが char b[1024] で受けている。開いている間の status は、6 項目を並べていた v1.9.51 より短い) */
+    char extra[720];
+    {
+        int eo = snprintf(extra, sizeof extra, "%s", kajs);
+        if (m->sys_menu) {
+            int cur = m->sys_level == 0 ? m->sys_cat : (m->sys_level == 1 ? (m->sys_sub ? m->sys_sub_cur : m->sys_cur[m->sys_cat]) : m->sys_list_cur);
+            /* 5 つ目 = Noise Gate のページにいるか (v1.11.0。題を "Noise Gate" にする) */
+            eo += snprintf(extra + eo, sizeof extra - (size_t)eo, "\"sys\":[%d,%d,%d,%d,%d],", m->sys_level, m->sys_cat, cur, m->sys_edit, (m->sys_level == 1 && m->sys_sub) ? 1 : 0);
+            /* 確認ダイアログ (t = 1: Cancel / OK、sel = 選んでいる方) / 通知 (t = 2) */
+            if (m->dlg_type) {
+                char ms[3][24];
+                for (int i = 0; i < 3; i++) { snprintf(ms[i], sizeof ms[i], "%s", m->dlg_msg[i]); for (char *q = ms[i]; *q; q++) if (*q == '"' || *q == '\\') *q = '_'; }
+                eo += snprintf(extra + eo, sizeof extra - (size_t)eo, "\"dlg\":{\"t\":%d,\"sel\":%d,\"msg\":[\"%s\",\"%s\",\"%s\"]},",
+                               m->dlg_type, m->dlg_sel, ms[0], ms[1], ms[2]);
+            }
+        }
+        /* 命名画面: t = 見出し / s = 入力中の名前 / pg = ページ / lbl = ページの名前 / k = そのページの 26 セルの文字 (空は空白) / cur = カーソルのセル */
+        if (m->sys_menu && m->name_active) {
+            char nm[FXM_BANK_NAME_MAX + 1], keys[NAME_N_CHARS + 1];
+            snprintf(nm, sizeof nm, "%s", m->name_buf);
+            for (char *q = nm; *q; q++) if (*q == '"' || *q == '\\') *q = '_';
+            for (int i = 0; i < NAME_N_CHARS; i++) { char c = name_cell_char(m->name_page, i); keys[i] = c ? c : ' '; }
+            keys[NAME_N_CHARS] = 0;
+            eo += snprintf(extra + eo, sizeof extra - (size_t)eo, "\"name\":{\"t\":\"%s\",\"s\":\"%s\",\"pg\":%d,\"lbl\":\"%s\",\"k\":\"%s\",\"cur\":%d},",
+                           m->name_for == NAME_FOR_RENAME ? "Rename" : "Save to New", nm, m->name_page, NAME_PAGE_LABEL[m->name_page], keys, m->name_cur);
+        }
+        /* 走行中のロード待ち: 画面に "Bank load queued" を、切り替わるまで出す (System Settings を閉じても) */
+        if (m->bank_queued) eo += snprintf(extra + eo, sizeof extra - (size_t)eo, "\"bank_q\":1,");
+        /* 読み取り専用のバンク (Factory) を開いている: 画面に "!Not saved!" (SPEC §7)。そのときだけ出す */
+        if (m->bank_ro && m->bank_root == FXM_BANK_FACTORY) eo += snprintf(extra + eo, sizeof extra - (size_t)eo, "\"bank_ro\":1,");
+        /* 完了メッセージ: 出している間だけ (時間が過ぎたら消す) */
+        if (m->bank_msg && now_samples(m) >= m->bank_msg_until) m->bank_msg = BMSG_NONE;
+        if (m->bank_msg) eo += snprintf(extra + eo, sizeof extra - (size_t)eo, "\"bank_done\":\"%s\",", bank_msg_text(m->bank_msg));
+        (void)eo;
+    }
     return snprintf(buf, (size_t)buflen,
         "{\"patch\":%d,\"amount\":%.3f,\"bpm\":%.1f,\"clock\":%d,"
         "\"edit_row\":%d,\"edit_end\":%d,\"common_row\":%d,\"fxsel_row\":%d,\"fxsel_idx\":%d,\"fade_ep\":%d,\"beat\":%d,\"beat_n\":%d,\"step_sel\":%d,\"amt_rec\":%d,\"step_peek\":%d,\"help_lang\":%d,\"loop_state\":%d,\"loop_armed\":%d,\"loop_len\":%d,\"loop_pos\":%d,\"loop_bars\":%d,\"loop_mix\":%.3f,\"loop_set\":%d,\"sys_menu\":%d,\"seq_direct\":%d,\"punch_q\":%d,\"list\":%s,"
@@ -5128,7 +6365,7 @@ static int build_status(fxm_t *m, char *buf, int buflen) {
         m->seq_running, m->play_armed, m->seq_index, m->seq_step, m->swing, m->seq_oneshot,
         m->seq_oneshot_pending,
         m->row_mute[0], m->row_mute[1], m->row_mute[2], m->row_mute[3],
-        kajs, rows);
+        extra, rows);
 }
 
 static int fxm_get_param(void *inst, const char *key, char *buf, int buflen) {
@@ -5172,7 +6409,19 @@ static int fxm_get_param(void *inst, const char *key, char *buf, int buflen) {
         return snprintf(buf, (size_t)buflen, "%d", m->amount_steps);
     if (strcmp(key, "patch") == 0)
         return snprintf(buf, (size_t)buflen, "%d", m->cur_patch);
+    if (strcmp(key, "bank") == 0) {
+        /* 今のバンク (v1.10.0 Phase 1。診断とテスト用)。"<root>/<name> ro=<0|1> boot=<FXM_BANK_BOOT_*>"。
+         * 何も開けていないときは "- ro=1 boot=-1" */
+        if (m->bank_root == FXM_BANK_NONE)
+            return snprintf(buf, (size_t)buflen, "- ro=%d boot=%d", m->bank_ro, m->bank_boot);
+        return snprintf(buf, (size_t)buflen, "%s/%s ro=%d boot=%d",
+                        fxm_bank_root_name(m->bank_root), m->bank_name, m->bank_ro, m->bank_boot);
+    }
+    if (strcmp(key, "bank_diag") == 0)      /* テスト / 診断用 (Phase 3) */
+        return snprintf(buf, (size_t)buflen, "swaps=%d at=%.0f ready=%d queued=%d oldflush=%d req=%d",
+                        m->bank_swap_count, m->bank_swap_at, m->bank_next_ready, m->bank_queued, m->bank_old_flush, m->bank_req);
     if (strcmp(key, "status") == 0) save_pending_flush(m);
+    if (strcmp(key, "status") == 0) bank_pending_flush(m);     /* バンクの一覧 / ロード / 保存など (v1.10.0 Phase 3) */
     if (strcmp(key, "status") == 0)
         return build_status(m, buf, buflen);
     if (strcmp(key, "leds") == 0)

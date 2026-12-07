@@ -1,0 +1,78 @@
+# Freaky Tweaker patch 04
+version 3
+used 1
+modified 1
+color 251 100 0
+row 0
+  fx euclidsampler
+  range 0 7
+  curve -1.000000
+  c sample 0.700000
+  file sample factory/KICK_1.wav
+  c mode 1.000000
+  p mode 1.000000 1.000000
+  p pitch 0.512811 0.596350
+  p decay 1.000000 1.000000
+  p rate 0.363600 0.363600
+  p steps 0.666667 0.666667
+  p events 0.259226 0.394265
+  p rotate 0.000000 0.000000
+  p volume 0.340899 0.340899
+  c trigdly 0.500000
+  p trigdly 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 1
+  fx euclidsampler
+  range 0 7
+  c sample 0.850000
+  file sample factory/SNARE_1.wav
+  c mode 1.000000
+  p mode 1.000000 1.000000
+  p pitch 0.500000 0.569569
+  p decay 1.000000 1.000000
+  p rate 0.363600 0.363600
+  p steps 0.666667 0.666667
+  p events 0.135481 0.830805
+  p rotate 0.030334 0.167110
+  p volume 0.331532 0.331532
+  c trigdly 0.500000
+  p trigdly 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 2
+  fx euclidsampler
+  range 0 7
+  c sample 0.450000
+  file sample factory/CHH_1.wav
+  c mode 1.000000
+  p mode 1.000000 1.000000
+  p pitch 0.500000 0.500000
+  p decay 1.000000 1.000000
+  p rate 0.363600 0.363600
+  p steps 0.666667 0.666667
+  p events 0.275514 0.578948
+  p rotate 0.152855 0.152855
+  p volume 0.292554 0.292554
+  c trigdly 0.500000
+  p trigdly 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 3
+  fx euclidsampler
+  range 0 7
+  c sample 0.800000
+  file sample factory/RIDE_1.wav
+  c mode 1.000000
+  p mode 1.000000 1.000000
+  p pitch 0.465000 0.538864
+  p decay 1.000000 1.000000
+  p rate 0.363600 0.363600
+  p steps 0.666667 0.666667
+  p events 0.051585 0.246494
+  p rotate 0.115283 0.115283
+  p volume 0.199140 0.199140
+  c trigdly 0.500000
+  p trigdly 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000

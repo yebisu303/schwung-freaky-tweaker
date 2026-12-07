@@ -1,0 +1,61 @@
+# Freaky Tweaker patch 13
+version 3
+used 1
+modified 1
+color 0 91 199
+row 0
+  fx pitchshift
+  range 0 7
+  curve 0.500338
+  p pitch 0.000000 0.000000
+  p lfo_rate 0.000000 0.000000
+  p lfo_amount 0.000000 0.000000
+  p lfo_trig 1.000000 1.000000
+  p mix 0.995000 1.000000
+  p out_gain 0.560070 0.563246
+  c bend_time 0.553677
+  p bend_time 0.553677 0.553677
+  c bend_fall 0.010000
+  p bend_fall 0.010000 0.010000
+row 1
+  fx bitcrush
+  range 0 7
+  focus 0.855972
+  p bits 0.000000 0.005000
+  p rate 0.167321 0.508371
+  p mix 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+row 2
+  fx filter
+  range 0 7
+  p cutoff 1.000000 0.392778
+  p reso 0.000000 0.300001
+  p type 0.000000 0.000000
+  p drive 0.000000 0.140000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c env_amt 0.500000
+  p env_amt 0.500000 0.500000
+  c env_atk 0.010000
+  p env_atk 0.010000 0.010000
+  c env_rel 0.083333
+  p env_rel 0.083333 0.083333
+  c env_sm 0.100000
+  p env_sm 0.100000 0.100000
+row 3
+  fx filter
+  range 0 7
+  p cutoff 0.145490 0.145490
+  p reso 0.000000 0.000000
+  p type 1.000000 1.000000
+  p drive 0.000000 0.000000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c env_amt 0.500000
+  p env_amt 0.500000 0.500000
+  c env_atk 0.010000
+  p env_atk 0.010000 0.010000
+  c env_rel 0.083333
+  p env_rel 0.083333 0.083333
+  c env_sm 0.100000
+  p env_sm 0.100000 0.100000

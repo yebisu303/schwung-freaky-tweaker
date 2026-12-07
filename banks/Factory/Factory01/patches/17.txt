@@ -1,0 +1,38 @@
+# Freaky Tweaker patch 17
+version 3
+used 1
+modified 1
+color 0 0 183
+row 0
+  fx filter
+  range 0 7
+  p cutoff 1.000000 0.307094
+  p reso 0.229607 0.000000
+  p type 0.000000 0.000000
+  p drive 0.000000 0.140000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c env_amt 0.549069
+  p env_amt 0.549069 0.549069
+  c env_atk 0.010000
+  p env_atk 0.010000 0.010000
+  c env_rel 0.083333
+  p env_rel 0.083333 0.083333
+  c env_sm 0.100000
+  p env_sm 0.100000 0.100000
+row 1
+  fx phaser
+  range 0 5
+  p rate 0.455000 0.455000
+  p depth 0.000000 0.500000
+  p feedback 0.340587 0.260000
+  p mix 0.135964 0.500712
+  p out_gain 0.500000 0.375000
+row 2
+  fx -
+  range -1 -1
+  p volume 1.000000 0.307094
+row 3
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000

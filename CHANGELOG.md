@@ -3,6 +3,52 @@
 Freaky Tweaker (Ableton Move / Schwung overtake module) の変更履歴。
 新しいものが上。番号は `module.json` / `release.json` の version と同じ。
 
+## v1.11.0
+
+- **新しい Insert FX「ReSynth」**: 入力のスペクトルを半音単位で調べ、強い成分の音程にオシレータを重ねる。
+  Common: Scan (HPF) / Scan (LPF) (音程を拾う帯域) / OSC Type (Basic + 波形 16 種) / Octave (-2〜+2) / Voice (1〜64)。Morph: OSC Shape / Portamento / Attack / Release / Mix / OSC Volume。
+  Basic は Sin → Tri → Sqr → Saw → Noise を連続にモーフィング、波形を選んだときは Sine からその波形へモーフィング。
+  Portamento は直前に鳴らした音から必ず滑る方式 (deck-jam-synth の P CLASSIC と同じ)
+- **BPM は auto が既定に**。int / auto の状態を覚えるようにした (これまでは起動のたびに int)
+- **Saturator: 入力のレベルによらず、同じ Drive で同じ歪み方・原音と同じ音量に**。過去 1 小節の音量を基準にする (Gate と同じ仕組み)。
+  これまでは小さい入力で原音より大きく、大きい入力で小さくなっていた
+- **3Band EQ: パラメータの並びを Low / Mid / Hi、FreqLow / FreqMid / FreqHi に** (これまでは Hi / Mid / Low の順)。既存のパッチの値はそのまま
+- **System Settings の Line In の初期値を On に** (これまでは Off)。設定を保存済みの場合はその値のまま。
+  Move の Sampling 画面でモニターを On にしているときは Off にする (同じ音が二重に入る)
+- **System Settings > Audio に「Line-In Gate」を追加**。Line In の音だけにかけるノイズゲート (Move 内部の音にはかけない)。
+  押し込むと Threshold (Off、-60.0〜0.0dB) / Attack (0.1〜100ms) / Hold (0〜500ms) / Release (1〜1000ms) のページに入る。
+  初期値は Off / 0.2ms / 100ms / 16ms。全バンク共通で保存する
+
+## v1.10.0
+
+- **Patch Bank**: パッチ 32 個 + シーケンス 16 個 + サンプルをバンク (フォルダ) 単位で持ち、切り替えられるようにした。
+  Factory バンク (同梱、読み取り専用) と User バンク (`UserLibrary_base/Schwung/FreakyTweaker/banks/User/`)。
+  初回起動時は Factory01 を `User<年月日>` としてコピーして開く
+- **System Settings を 2 階層に**: File / Audio / MIDI / Sequencer。操作はジョグ (回す・押す) と Back。
+  File に Patch Bank Load / Save / Rename / Delete。走行中の Load は次の小節の頭で切り替わる (`Bank load queued`)
+- **命名画面**: 32 パッド = 画面のキー。abc / ABC / 123 / 記号の 4 ページ、20 文字まで
+- **自動保存**: 編集は最後の操作の 1.5 秒後に今のバンクへ保存 (これまではパッチ切り替え時と終了時)。
+  Delete + パッド / Copy + パッド / 色の変更が、バンクを読み直すと元に戻ることがあった不具合もこれで解消
+- **Sampler のサンプルを 3 か所から**: bank/ (今のバンク) → user/ → factory/ の順。user/ と factory/ のサンプルは選ぶと
+  今のバンクへコピーされる。一覧の上限を 256 個に
+- Shift + Mute はどの画面 (FX Select / Morph Param Edit / Common / Looper Settings) からでも System Settings へ移る。元の画面は閉じ、System Settings を閉じても戻らない
+- **Lo-Fi Codec: Blur の遅れを 58ms → 約 12ms に**。Blur 専用の短い窓 (512) の処理に替えた。100% 付近は以前より強く壊れる
+- ヘルプに System Settings のページを追加 (System Settings を開いて Mute)。Edit Mode / Patch Mode / Common のページも更新
+- 書き込めないバンクを開いている間は右下に `!Not saved!`
+
+## v1.9.51
+
+- **PitchShifter: Rise 中の遅れの伸びを抑える**。ピッチの変化量が大きいほどグラニュラーのブロックを短くする (+1200ct で 25ms、
+  +700ct 以下は従来の 50ms)。+1200ct Rise 1000ms でドラムの遅れの最大 17 → 15ms、到達直前の正弦波の平均遅れ 30 → 19ms。
+  Bend(Fall) の開始直後の一瞬の凹みも減る
+
+## v1.9.50
+
+- **PitchShifter: Bend / 掃引中の音量の凹みを修正**。ピッチが動いている間、グラニュラーの 2 本のヘッドが位相の端数で
+  打ち消し合い、10ms ごとに −7〜−14dB の凹みが入っていた (オクターブ上 + Bend(Rise) で「Rise 中だけリズムがヨレる」)。
+  新しいブロックを始めるヘッドの基準遅延を、もう一方のヘッドとの差が入力周期の整数倍になるよう取り直す。
+  Bend(Fall) 中と、一部のピッチの安定状態の揺れも減る
+
 ## v1.9.49
 
 - **パラメータロックをゲート単位に**: STEP + ノブのロックはゲートの頭にだけ記録し、ゲートが鳴っている間 (頭から最後まで) その値を保つ。

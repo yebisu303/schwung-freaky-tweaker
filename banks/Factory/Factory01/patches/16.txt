@@ -1,0 +1,47 @@
+# Freaky Tweaker patch 16
+version 3
+used 1
+modified 1
+color 255 52 0
+row 0
+  fx saturator
+  range 0 7
+  p drive 0.178358 1.000000
+  c char 0.000000
+  p char 0.000000 0.000000
+  p tone 1.000000 1.000000
+  p mix 1.000000 1.000000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.498023 0.500000
+row 1
+  fx saturator
+  range 0 7
+  p drive 0.202901 1.000000
+  c char 0.000000
+  p char 0.000000 0.000000
+  p tone 1.000000 1.000000
+  p mix 1.000000 1.000000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+row 2
+  fx saturator
+  range 0 7
+  p drive 0.175125 1.000000
+  c char 0.000000
+  p char 0.000000 0.000000
+  p tone 1.000000 1.000000
+  p mix 1.000000 1.000000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+row 3
+  fx eq3
+  range 0 7
+  p low 0.813953 0.813146
+  p mid 0.812470 0.750810
+  p hi 0.812803 0.781194
+  c f_low 0.391236
+  p f_low 0.391236 0.391236
+  c f_mid 0.524607
+  p f_mid 0.524607 0.524607
+  c f_hi 0.561297
+  p f_hi 0.561297 0.561297

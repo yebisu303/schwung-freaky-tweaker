@@ -109,11 +109,11 @@ Shiftを押しながらノブ1:
 ■ その他
 Shiftを押しながらMute:
 　System Settings画面へ
-　(Seq Mode / Line In /
-　　MIDI Clock Out /
-　　MIDI Clock Delay /
-　　Punch-In Quantize /
-　　Automation Slew)
+　(File / Audio / MIDI /
+　　Sequencer。パッチバンクの
+　　読み込み・保存もここ。
+　　その画面でMuteを押すと
+　　説明が出ます)
 Session(≡)ボタン:
 　Patch Mode画面へ
 Mute(M)ボタン:

@@ -1,0 +1,32 @@
+# Freaky Tweaker patch 08
+version 3
+used 1
+modified 1
+color 255 0 0
+row 0
+  fx warp
+  range 0 7
+  curve -1.000000
+  p length 0.027200 0.075065
+  p stretch 0.166667 0.833333
+  p trigger 1.000000 1.000000
+  c reset 0.000000
+  p reset 0.000000 0.000000
+  p fade 0.250000 0.250000
+  p out_gain 0.500000 0.500000
+  c sync 0.000000
+  p sync 0.000000 0.000000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 1
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000
+row 2
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000
+row 3
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000

@@ -77,8 +77,8 @@ touch Knobs 1-6:
     Triplet (Sync makes
     LoopLen 1/128-1/4)
   3Band EQ (from Knob 2):
-    FreqHi / FreqMid /
-    FreqLow
+    FreqLow / FreqMid /
+    FreqHi
   BeatRepeat / Roll /
     Reverse / RhythmicGate:
     Triplet
@@ -91,6 +91,12 @@ touch Knobs 1-6:
   Particulizer: Pitch /
     Stereo Width / Sync /
     Triplet
+  ReSynth: Scan (HPF) /
+    Scan (LPF) / OSC Type /
+    Octave / Voice
+    (no FX Focus; Scan sets
+    the band whose pitches
+    are picked up)
   MIDI Tool: MIDI Ch, etc.
     (MIDI Note: Triplet too)
 
@@ -118,6 +124,23 @@ touch Knobs 1-6:
   Only while Trigger is STOP;
   back to RUN or releasing
   the patch stops it.
+
+■ Sample (Sampler)
+  Samples come from three
+  places, listed in this
+  order:
+  bank/ : inside the current
+    bank
+  user/ : Samples/Schwung/
+    FreakyTweaker
+  factory/ : shipped with
+    the module
+  When you pick a user/ or
+  factory/ sample it is
+  copied into the current
+  bank a moment later, and
+  the patch then uses the
+  bank/ copy.
 
 ■ Triplet
   Switches the Rate / Time

@@ -18,7 +18,8 @@ HEADER = os.path.join(ROOT, "scripts", "help_header.png")
 X0, Y0, LINE_H, W = 7, 52, 12, 128
 INK_MAX = 126   # インクの右端 (この x 座標を含まない)。x=126 は隙間、x=127 はスクロールバー
 PAGES = [("main", "1_edit_mode"), ("fxsel", "2_fx_select"), ("morph", "3_morph_edit"),
-         ("common", "4_common_edit"), ("patch", "5_patch_mode_stop"), ("playing", "6_patch_mode_play")]
+         ("common", "4_common_edit"), ("patch", "5_patch_mode_stop"), ("playing", "6_patch_mode_play"),
+         ("system", "7_system_settings")]   # v1.10.0: System Settings (パッチバンク / 命名画面を含む)
 
 def main():
     font = ImageFont.truetype(sys.argv[1], 12)

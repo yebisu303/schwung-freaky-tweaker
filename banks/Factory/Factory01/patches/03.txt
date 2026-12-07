@@ -1,0 +1,64 @@
+# Freaky Tweaker patch 03
+version 3
+used 1
+modified 1
+color 49 255 0
+row 0
+  fx delay
+  range 0 7
+  p send 0.000000 0.000000
+  p time 0.350000 0.350000
+  c type 0.000000
+  p type 0.000000 0.000000
+  c sync 0.000000
+  p sync 0.000000 0.000000
+  p feedback 0.400000 0.400000
+  p tone 0.800000 0.800000
+  p return 0.000000 0.000000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 1
+  fx dubsiren
+  range 0 7
+  p pitch 0.008391 0.765038
+  c osc_shape 0.267125
+  p osc_shape 0.267125 0.267125
+  p decay 0.072086 0.072330
+  c lfo_shape 0.000000
+  p lfo_shape 0.000000 0.000000
+  p lfo_depth 0.500000 0.500000
+  p lfo_rate 0.832543 0.256315
+  p volume 0.228418 0.228418
+  c low_cut 0.208537
+  p low_cut 0.208537 0.208537
+row 2
+  fx filter
+  range 0 7
+  p cutoff 0.406294 1.000000
+  p reso 0.497013 0.421411
+  p type 0.000000 0.000000
+  p drive 0.000000 0.140000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c env_amt 0.500000
+  p env_amt 0.500000 0.500000
+  c env_atk 0.010000
+  p env_atk 0.010000 0.010000
+  c env_rel 0.083333
+  p env_rel 0.083333 0.083333
+  c env_sm 0.100000
+  p env_sm 0.100000 0.100000
+row 3
+  fx tapeecho
+  range 0 7
+  c mode 0.300568
+  p mode 0.300568 0.300568
+  p rate 0.454545 0.454545
+  c sync 1.000000
+  p sync 1.000000 1.000000
+  p intensity 0.496396 0.493659
+  p balance 0.152747 0.145460
+  p mix 0.345037 0.351468
+  p out_gain 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000

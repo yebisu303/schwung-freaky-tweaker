@@ -352,13 +352,29 @@ const subfx_class_t subfx_gate = {
  *   0.0 = tube風(非対称・偶数次倍音多め)
  *   1.0 = tape/fuzz風(対称・強めのクリップ)
  * 出力は自動でレベル補正し、Mix で原音と混ぜる。
+ *
+ * 【v1.11.0: 入力レベルによらない歪み量と音量】(ユーザー要望、実機確認済み)
+ *   以前は Drive が「絶対的な」ゲインだったので、小さい入力は歪まず原音より大きく、大きい入力は強く歪んで小さくなった
+ *   (音量の補正が -12dBFS の正弦波での実測表だったため)。Gate と同じ「過去 1 小節の RMS」を基準にする:
+ *   1. 入力を 1 小節の RMS で割って基準レベル (SA_REF = -12dBFS の正弦波の RMS) へ揃えてから Drive を掛ける
+ *      → どんなレベルでも同じ Drive で同じ歪み方になる。1 小節の平均なのでコンプレッサのようには働かない
+ *   2. 歪ませた音と原音の 1 小節の RMS を測り続け、歪ませた音を原音の RMS に合わせる → 音量は変わらない
+ *   以前の実測表 (sat_gain_correction) と「Drive 最大で -10dB」の減衰はやめた。
  */
+#define SA_REF        0.1768f     /* 基準の RMS (-12dBFS の正弦波。以前の補正表を測ったレベル) */
+#define SA_NORM_MAX   100.f       /* 基準へ揃えるゲインの上限 (+40dB。無音が続いたあとの暗騒音を持ち上げすぎない) */
+#define SA_WINDOW_BARS 1.f
 typedef struct {
     int sr;
     float drive_n, char_n, tone_n, mix_n;
     float lpL, lpR;     /* トーン用 */
     float dcL, dcR;     /* DCブロッカ */
     float dcxL, dcxR;
+    float bpm;
+    float in_ms;        /* 入力 max(|L|,|R|)^2 の 1 小節平均 (歪み量の基準) */
+    float dry_ms, wet_ms;   /* 原音 / 歪ませた音 (補正前) の (L^2+R^2)/2 の 1 小節平均 (音量合わせ) */
+    int   in_n;         /* > 0 = ホストの平均なしで始めた。基準を「来たぶん全部の平均」で作っている途中 */
+    int   seeded, lvl_seeded;   /* lvl_seeded = 音量合わせに使ったサンプル数 (0 = 未開始) */
 } sat_t;
 
 /* InGain は使用頻度が低いので OutGain の直前に置く (v0.38) */
@@ -377,7 +393,16 @@ static void *sa_create(int sr) {
     t->sr = sr;
     t->drive_n = P_SA[0].def_norm; t->char_n = P_SA[1].def_norm;
     t->tone_n = P_SA[2].def_norm; t->mix_n = P_SA[3].def_norm;
+    t->bpm = 120.f;
     return t;
+}
+static void sa_set_tempo(void *s, float bpm) { ((sat_t *)s)->bpm = bpm; }
+/* ホストが常時測っている原音の 1 小節平均を、基準の初期値に使う (Gate と同じ。確保直後 / reset 直後の 1 回だけ) */
+static void sa_set_input_level(void *s, float mean_sq) {
+    sat_t *t = (sat_t *)s;
+    if (t->seeded) return;
+    t->in_ms = mean_sq > 0.f ? mean_sq : 0.f;
+    t->seeded = 1; t->in_n = 0;
 }
 static void sa_destroy(void *s) { free(s); }
 static void sa_set_param(void *s, int i, float n) {
@@ -394,24 +419,8 @@ static void sa_set_param(void *s, int i, float n) {
 static void sa_reset(void *s) {
     sat_t *t = (sat_t *)s;
     t->lpL = t->lpR = t->dcL = t->dcR = t->dcxL = t->dcxR = 0.f;
+    t->in_ms = t->dry_ms = t->wet_ms = 0.f; t->seeded = 0; t->lvl_seeded = 0; t->in_n = 0;
 }
-/* 実測(220Hz正弦, -12dBFS)から求めた平坦化補正(dB)。
- * これを掛けると Drive を動かしても出力レベルがほぼ一定になる。
- * その上で -10dB * drive_n の意図的な減衰を別途掛ける。 */
-static float sat_gain_correction(float dn) {
-    static const float corr_db[11] = {
-        1.94f, -4.43f, -4.85f, -4.56f, -4.21f, -3.89f,
-        -3.61f, -3.37f, -3.16f, -2.98f, -2.81f
-    };
-    float x = dn * 10.f;
-    int i = (int)x;
-    if (i < 0) i = 0;
-    if (i > 9) { i = 9; x = 10.f; }
-    float fr = x - (float)i;
-    float db = corr_db[i] + (corr_db[i + 1] - corr_db[i]) * fr;
-    return powf(10.f, db / 20.f);
-}
-
 static inline float sat_shape(float x, float ch) {
     float tube = tanhf(x) + 0.12f * x * x * expf(-fabsf(x));  /* 非対称 */
     float tape = x / (1.f + fabsf(x));                        /* 対称・柔らかい */
@@ -422,22 +431,34 @@ static void sa_process(void *s, float *L, float *R, int frames) {
     sat_t *t = (sat_t *)s;
     float drive = 1.f + 39.f * t->drive_n;
     float ch = sfx_clamp01(t->char_n);
-    /* 音量補正。対数ベースの粗補正だけでは Drive 中域で +3〜5dB 膨らむため、
-     * 実測(220Hz正弦, -12dBFS)から求めた補正カーブを重ねて、
-     * 「Drive 0 で 0dB → Drive 最大(40x) で -10dB」の直線的な減衰にしている。 */
-    float dn = sfx_clamp01(t->drive_n);
-    float makeup = 1.f / (0.6f + 0.9f * logf(1.f + drive));
-    makeup *= sat_gain_correction(dn);                 /* 音量を平坦化 */
-    makeup *= powf(10.f, -10.f * dn / 20.f);           /* Drive最大で -10dB */
     float fc = 1000.f * powf(18.f, sfx_clamp01(t->tone_n));
     float a = 1.f - expf(-2.f * (float)M_PI * fc / (float)t->sr);
     float mix = t->mix_n;
     float dc = 1.f - expf(-2.f * (float)M_PI * 20.f / (float)t->sr);
+    float bpm = t->bpm > 20.f ? t->bpm : 120.f;
+    float win_sec = SA_WINDOW_BARS * 4.f * 60.f / bpm;
+    float ms_a = 1.f - expf(-1.f / (win_sec * (float)t->sr));
+
+    /* 基準が未設定 (ホストの平均が来ていない / 0) なら、音が来てからの「来たぶん全部の平均」で始める (in_n = 数えたサンプル数) */
+    if (!t->seeded || t->in_ms <= 0.f) { t->seeded = 1; t->in_ms = 0.f; t->in_n = 1; }
 
     for (int n = 0; n < frames; n++) {
         float dryL = L[n], dryR = R[n];
-        float wl = sat_shape(dryL * drive, ch) * makeup;
-        float wr = sat_shape(dryR * drive, ch) * makeup;
+        /* 1. 歪み量の基準: 入力の 1 小節の RMS を SA_REF に揃える */
+        float in = fmaxf(fabsf(dryL), fabsf(dryR));
+        if (t->in_n > 0) {
+            if (in > 1e-6f || t->in_n > 1) {
+                float k = 1.f / (float)t->in_n; if (k < ms_a) { k = ms_a; t->in_n = 0; } else t->in_n++;
+                t->in_ms += k * (in * in - t->in_ms);
+            }
+        } else {
+            t->in_ms += ms_a * (in * in - t->in_ms);
+        }
+        float rms = sqrtf(t->in_ms);
+        float norm = rms > SA_REF / SA_NORM_MAX ? SA_REF / rms : SA_NORM_MAX;
+        float g = norm * drive;
+        float wl = sat_shape(dryL * g, ch);
+        float wr = sat_shape(dryR * g, ch);
 
         /* トーン(高域を落とす) */
         t->lpL += a * (wl - t->lpL);
@@ -449,8 +470,23 @@ static void sa_process(void *s, float *L, float *R, int frames) {
         t->dcR += dc * (wr - t->dcR);
         wl -= t->dcL; wr -= t->dcR;
 
-        L[n] = dryL * (1.f - mix) + wl * mix;
-        R[n] = dryR * (1.f - mix) + wr * mix;
+        /* 2. 音量合わせ: 歪ませた音を原音の 1 小節の RMS に合わせる。
+         *    始めの値は最初に音が来たブロックの比 (0 から始めると 1 小節のあいだ音量が合わない) */
+        float d2 = 0.5f * (dryL * dryL + dryR * dryR), w2 = 0.5f * (wl * wl + wr * wr);
+        if (t->lvl_seeded == 0 && (d2 <= 1e-12f || w2 <= 1e-12f)) {
+            /* まだ音が来ていない */
+        } else {
+            /* 始めの 1 小節は「来たぶん全部の平均」(係数 1/n)、その後は 1 小節の移動平均 */
+            if (t->lvl_seeded < 0x7fffffff) t->lvl_seeded++;
+            float k = 1.f / (float)t->lvl_seeded; if (k < ms_a) k = ms_a;
+            t->dry_ms += k * (d2 - t->dry_ms);
+            t->wet_ms += k * (w2 - t->wet_ms);
+            if (t->wet_ms < 1e-12f || t->dry_ms < 1e-12f) { t->lvl_seeded = 0; t->dry_ms = t->wet_ms = 0.f; }   /* 無音が続いたら測り直す */
+        }
+        float makeup = (t->lvl_seeded && t->wet_ms > 0.f) ? sqrtf(t->dry_ms / t->wet_ms) : 0.f;
+
+        L[n] = dryL * (1.f - mix) + wl * makeup * mix;
+        R[n] = dryR * (1.f - mix) + wr * makeup * mix;
     }
 }
 static void sa_format(void *s, int i, float n, char *buf, int len) {
@@ -486,8 +522,9 @@ const subfx_class_t subfx_saturator = {
     .id = "saturator", .name = "Saturator",
     .n_params = 6, .params = P_SA,
     .create = sa_create, .destroy = sa_destroy,
-    .set_param = sa_set_param, .set_tempo = 0,
+    .set_param = sa_set_param, .set_tempo = sa_set_tempo,
     .process = sa_process, .reset = sa_reset,
     .format_value = sa_format,
     .load_preset = SATURATOR_PRESET,
+    .set_input_level = sa_set_input_level,
 };

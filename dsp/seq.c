@@ -1,6 +1,6 @@
 /* seq.c — シーケンスの永続化とゲート操作
  *
- * 保存は <module_dir>/sequences/NN.txt に 1シーケンス1ファイル。
+ * 保存は <バンクのフォルダ>/sequences/NN.txt に 1シーケンス1ファイル。
  * パッチと同じくテキスト形式で、他の人と個別に共有できる。
  * 旧 sequences.dat があれば初回に読み込んで自動移行する。
  */
@@ -12,9 +12,9 @@
 
 typedef struct { uint32_t magic, version, n_pat, n_steps; } seq_hdr_t;
 
-void seq_store_init(seq_store_t *s, const char *module_dir) {
+void seq_store_init(seq_store_t *s, const char *bank_dir) {
     memset(s, 0, sizeof(*s));
-    const char *d = (module_dir && module_dir[0]) ? module_dir : ".";
+    const char *d = (bank_dir && bank_dir[0]) ? bank_dir : ".";
     snprintf(s->dir, sizeof(s->dir), "%s/sequences", d);
     snprintf(s->legacy_path, sizeof(s->legacy_path), "%s/sequences.dat", d);
     for (int i = 0; i < SEQ_COUNT; i++)
@@ -24,6 +24,12 @@ void seq_store_init(seq_store_t *s, const char *module_dir) {
             seq_step_clear_lock(&s->pat[i].steps[k]);
             s->pat[i].steps[k].len = 1;
         }
+}
+
+void seq_store_set_dir(seq_store_t *s, const char *bank_dir) {
+    const char *d = (bank_dir && bank_dir[0]) ? bank_dir : ".";
+    snprintf(s->dir, sizeof(s->dir), "%s/sequences", d);
+    snprintf(s->legacy_path, sizeof(s->legacy_path), "%s/sequences.dat", d);
 }
 
 static void seq_path(const seq_store_t *s, int idx, char *buf, int len) {
@@ -61,6 +67,7 @@ static int save_one(const seq_store_t *s, int idx) {
 }
 
 int seq_store_save(const seq_store_t *s) {
+    if (s->readonly) return 0;
     fxm_mkdir(s->dir);
     int bad = 0;
     for (int i = 0; i < SEQ_COUNT; i++)

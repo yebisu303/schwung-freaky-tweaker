@@ -244,6 +244,22 @@ typedef struct subfx_class {
 void sfx_set_module_dir(const char *dir);
 const char *sfx_module_dir(void);
 
+/* --- Sampler のサンプル一覧 (v1.10.0 Phase 5。実体は subfx_euclidsampler.c) ---
+ * 置き場所は 3 つ: bank/ (カレントバンクの samples/) → user/ → factory/。一覧は共有で、3 つの文脈を持つ:
+ *   CUR = いまのバンク / NEXT = 次のバンク・読み直し / PREV = 入れ替える前のバンク
+ * 走査 (ファイルを読む) は UI スレッドだけ。オーディオスレッドは commit (メモリコピー) と key_in / norm_in だけを使う */
+#define SFX_SMP_CUR  0
+#define SFX_SMP_NEXT 1
+#define SFX_SMP_PREV 2
+void  sfx_smp_scan(int ctx, const char *bank_samples_dir);   /* UI スレッド。"" / 0 = bank/ なし */
+void  sfx_smp_ctx_use(int ctx);                              /* UI スレッド: パッチの保存 / 読み込み (list_key / list_norm) が見る一覧 */
+void  sfx_smp_commit_next(void);                             /* オーディオスレッド: PREV ← CUR ← NEXT */
+int   sfx_smp_key_in(int ctx, float norm, char *buf, int len);       /* 値 → 名前。一覧が空なら 0 */
+float sfx_smp_norm_in(int ctx, const char *name, int *found);        /* 名前 → 値。無ければ一覧の先頭 (found = 0) */
+int   sfx_smp_count_in(int ctx);
+int   sfx_smp_user_path(const char *name, char *buf, int len);       /* "user/..." → ファイルの場所。user/ でなければ 0 */
+int   sfx_smp_factory_path(const char *name, char *buf, int len);    /* "factory/..." → ファイルの場所。factory/ でなければ 0 */
+
 /* registry */
 int subfx_count(void);          /* 非表示も含む総数 (プール確保・パッチ読込はこちら) */
 int subfx_visible_count(void);  /* FX 選択画面に出す数。idx < これ なら表示対象 */

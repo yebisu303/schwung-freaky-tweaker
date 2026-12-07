@@ -1,0 +1,25 @@
+# Freaky Tweaker patch 30
+version 3
+used 1
+modified 1
+color 111 0 255
+row 0
+  fx effgate
+  range 0 7
+  p amount 0.797828 1.000000
+  p attack 0.000000 0.000000
+  p hold 0.080000 0.080000
+  p release 0.340000 0.368923
+  p out_gain 0.500000 0.500000
+row 1
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000
+row 2
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000
+row 3
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000

@@ -1,0 +1,46 @@
+# Freaky Tweaker patch 15
+version 3
+used 1
+modified 1
+color 163 84 0
+row 0
+  fx beatrepeat
+  range 0 7
+  p rate 0.077922 0.142857
+  p interval 0.632500 0.647059
+  p trigger 1.000000 1.000000
+  p mix 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c triplet 1.000000
+  p triplet 1.000000 1.000000
+row 1
+  fx saturator
+  range 0 7
+  p drive 0.000000 0.074008
+  c char 0.000000
+  p char 0.000000 0.000000
+  p tone 1.000000 1.000000
+  p mix 0.000000 1.000000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.351182
+row 2
+  fx filter
+  range 0 7
+  p cutoff 1.000000 0.468468
+  p reso 0.000000 0.715830
+  p type 0.000000 0.000000
+  p drive 0.000000 0.140000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c env_amt 0.837703
+  p env_amt 0.837703 0.837703
+  c env_atk 0.010000
+  p env_atk 0.010000 0.010000
+  c env_rel 0.098345
+  p env_rel 0.098345 0.098345
+  c env_sm 0.123936
+  p env_sm 0.123936 0.123936
+row 3
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000

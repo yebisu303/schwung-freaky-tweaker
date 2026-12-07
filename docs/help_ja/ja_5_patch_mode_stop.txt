@@ -7,6 +7,16 @@ FXパッチを選択する画面です。
 でき、パッドを押すだけで
 いつでも呼び出せます。
 
+編集した内容は、操作を
+やめて少しすると今のバンクへ
+自動で保存されます。
+右下に !Not saved! と出て
+いる間は保存されません
+(Factoryのバンクを開いて
+いるとき。System Settingsの
+Patch Bank Saveで保存
+できます)。
+
 シーケンサーにパッチを
 並べると、自分だけの
 スタッター/グリッチ
@@ -125,37 +135,11 @@ Deleteを押しながらLoop:
 ■ 設定
 Shiftを押しながらMute:
 　System Settings画面へ
-　Seq Mode: パターン切替を
-　　1周後か即時か
-　Line In: 外部入力を
-　　モジュールに取り込むか
-　　(On/Off、初期値Off)。
-　　MoveのSampling画面で
-　　モニターをOnにしている
-　　ときはOffのままに
-　　(同じ音が二重に鳴る)。
-　MIDI Clock Out: MIDI
-　　クロックを送出するか
-　　(On/Off)。
-　　MoveがMIDIクロックを
-　　送出している間は
-　　送出しません。
-　MIDI Clock Delay: 送出する
-　　MIDIクロックの位相を
-　　-100〜+100msずらす
-　　(+で遅く、-で早く)
-　Punch-In Quantize: 再生中の
-　　パッド操作を拍に揃える
-　Automation Slew: 記録した
-　　FX Amountの変化を
-　　なめらかにする (0〜400%)。
-　　ステップの頭から、
-　　1ステップのこの割合の
-　　時間をかけて次の値へ
-　　動きます。
-　Deleteを押しながらノブ:
-　　その項目を初期値に
-　　戻します。
+　(File / Audio / MIDI /
+　　Sequencer。パッチバンクの
+　　読み込み・保存もここ。
+　　その画面でMuteを押すと
+　　説明が出ます)
 
 Session(≡)ボタン:
 　Edit Mode画面へ戻ります。

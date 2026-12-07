@@ -1,0 +1,27 @@
+# Freaky Tweaker patch 07
+version 3
+used 1
+modified 1
+color 255 47 22
+row 0
+  fx beatrepeat
+  range 0 7
+  p rate 0.454545 0.090909
+  p interval 0.750147 0.352941
+  p trigger 1.000000 1.000000
+  p mix 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 1
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000
+row 2
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000
+row 3
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000

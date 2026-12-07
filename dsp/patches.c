@@ -8,7 +8,7 @@
  * 知らない key は読み飛ばすので、FXからパラメータが減っても壊れない。
  *
  * 【1パッチ1ファイル】
- * <module_dir>/patches/NN.txt (NN = 01..32)。
+ * <バンクのフォルダ>/patches/NN.txt (NN = 01..32)。
  * 他の人と個別に共有しやすく、1つ編集したときの書き込み量も小さい。
  */
 #include <stdio.h>
@@ -34,12 +34,18 @@ int fxm_mkdir(const char *path) {
 #endif
 }
 
-void fxm_store_init(fxm_store_t *s, const char *module_dir) {
+void fxm_store_init(fxm_store_t *s, const char *bank_dir) {
     memset(s, 0, sizeof(*s));
-    const char *d = (module_dir && module_dir[0]) ? module_dir : ".";
+    const char *d = (bank_dir && bank_dir[0]) ? bank_dir : ".";
     snprintf(s->dir, sizeof(s->dir), "%s/patches", d);
     snprintf(s->legacy_path, sizeof(s->legacy_path), "%s/patches.dat", d);
     for (int i = 0; i < FXM_N_PATCHES; i++) fxm_patch_init(&s->patches[i]);
+}
+
+void fxm_store_set_dir(fxm_store_t *s, const char *bank_dir) {
+    const char *d = (bank_dir && bank_dir[0]) ? bank_dir : ".";
+    snprintf(s->dir, sizeof(s->dir), "%s/patches", d);
+    snprintf(s->legacy_path, sizeof(s->legacy_path), "%s/patches.dat", d);
 }
 
 static void patch_path(const fxm_store_t *s, int idx, char *buf, int len) {
@@ -100,6 +106,7 @@ static int save_one(const fxm_store_t *s, int idx) {
 }
 
 int fxm_store_save(const fxm_store_t *s) {
+    if (s->readonly) return 0;
     fxm_mkdir(s->dir);
     int bad = 0;
     for (int i = 0; i < FXM_N_PATCHES; i++)
@@ -109,6 +116,7 @@ int fxm_store_save(const fxm_store_t *s) {
 
 int fxm_store_save_one(const fxm_store_t *s, int idx) {
     if (idx < 0 || idx >= FXM_N_PATCHES) return -1;
+    if (s->readonly) return 0;
     fxm_mkdir(s->dir);
     return save_one(s, idx);
 }

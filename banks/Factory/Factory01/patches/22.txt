@@ -1,0 +1,37 @@
+# Freaky Tweaker patch 22
+version 3
+used 1
+modified 1
+color 117 115 191
+row 0
+  fx delay_ins
+  range 0 7
+  focus 0.810638
+  p time 0.000000 0.454545
+  c type 0.005000
+  p type 0.005000 0.005000
+  c sync 1.000000
+  p sync 1.000000 1.000000
+  p feedback 0.926673 0.785421
+  p tone 0.690752 1.000000
+  p mix 0.330289 0.330995
+  p out_gain 0.500000 0.530000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 1
+  fx flanger
+  range 0 7
+  focus 0.871413
+  p rate 0.557500 0.557500
+  p depth 1.000000 0.800000
+  p feedback 0.741180 0.765000
+  p mix 1.000000 0.000000
+  p out_gain 0.500000 0.500000
+row 2
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000
+row 3
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000

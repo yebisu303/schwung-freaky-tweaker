@@ -1,0 +1,28 @@
+# Freaky Tweaker patch 14
+version 3
+used 1
+modified 1
+color 132 207 51
+row 0
+  fx rhythmgate
+  range 0 7
+  p rate 0.142857 0.111111
+  p trigger 1.000000 1.000000
+  p amount 1.000000 1.000000
+  p duty 0.498211 0.247440
+  p smooth 0.050711 0.082748
+  p out_gain 0.500000 0.789354
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 1
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000
+row 2
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000
+row 3
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000

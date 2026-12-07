@@ -80,6 +80,9 @@ void fxm_leds_render_patchmap_audition(fxm_leds_t *l, const struct fxm_patch *pa
                                        int n_patches, const void *pattern, int sr,
                                        int play_step);
 
+/* 命名画面 (v1.10.0 Phase 4): パッド 32 個をキーとして光らせる。colors は画面と同じ並び (上段の左から 0..31) のパレット番号 */
+void fxm_leds_render_keys(fxm_leds_t *l, const uint8_t colors[FXM_N_PADS]);
+
 /* 毎オーディオブロック呼ぶ: 点滅処理 + 差分送信(予算内) */
 void fxm_leds_tick(fxm_leds_t *l, int frames, int sample_rate);
 

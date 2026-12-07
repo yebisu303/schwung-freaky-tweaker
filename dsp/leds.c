@@ -131,6 +131,11 @@ void fxm_leds_render(fxm_leds_t *l, const fxm_patch_t *patch,
     }
 }
 
+void fxm_leds_render_keys(fxm_leds_t *l, const uint8_t colors[FXM_N_PADS]) {
+    l->blink_pad = -1;
+    for (int i = 0; i < FXM_N_PADS; i++) l->desired[fxm_pad_index(i / 8, i % 8)] = colors[i];
+}
+
 void fxm_leds_render_patchmap(fxm_leds_t *l, const fxm_patch_t *patches,
                               int n_patches, int cur_patch, int active) {
     l->blink_pad = -1;

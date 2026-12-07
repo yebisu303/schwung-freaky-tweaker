@@ -1,0 +1,60 @@
+# Freaky Tweaker patch 05
+version 3
+used 1
+modified 1
+color 243 76 255
+row 0
+  fx pitchshift
+  range 0 7
+  p pitch 1.000000 1.000000
+  p lfo_rate 0.000000 0.000000
+  p lfo_amount 0.000000 0.000000
+  p lfo_trig 1.000000 1.000000
+  p mix 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c bend_time 0.655858
+  p bend_time 0.655858 0.655858
+  c bend_fall 0.010000
+  p bend_fall 0.010000 0.010000
+row 1
+  fx delay_ins
+  range 0 7
+  focus 0.855972
+  p time 0.600000 0.600000
+  c type 0.000000
+  p type 0.000000 0.000000
+  c sync 1.000000
+  p sync 1.000000 1.000000
+  p feedback 0.527500 0.814940
+  p tone 0.800000 0.672268
+  p mix 0.000000 0.071877
+  p out_gain 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 2
+  fx reverb_ins
+  range 0 7
+  focus 0.757866
+  p time 0.500000 0.942189
+  p damp 0.402500 0.055797
+  p predelay 0.000000 0.000000
+  p tone 0.867500 0.877805
+  p mix 0.000000 0.204210
+  p out_gain 0.500000 0.351569
+row 3
+  fx filter
+  range 0 7
+  p cutoff 0.000000 0.554808
+  p reso 0.000000 0.300596
+  p type 1.000000 1.000000
+  p drive 0.000000 0.140000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c env_amt 0.500000
+  p env_amt 0.500000 0.500000
+  c env_atk 0.010000
+  p env_atk 0.010000 0.010000
+  c env_rel 0.083333
+  p env_rel 0.083333 0.083333
+  c env_sm 0.100000
+  p env_sm 0.100000 0.100000

@@ -1,0 +1,65 @@
+# Freaky Tweaker patch 10
+version 3
+used 1
+modified 1
+color 244 64 116
+row 0
+  fx filter
+  range 0 7
+  p cutoff 0.000000 0.728216
+  p reso 0.000000 0.277894
+  p type 1.000000 0.920170
+  p drive 0.000000 0.075000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c env_amt 0.500000
+  p env_amt 0.500000 0.500000
+  c env_atk 0.010000
+  p env_atk 0.010000 0.010000
+  c env_rel 0.083333
+  p env_rel 0.083333 0.083333
+  c env_sm 0.100000
+  p env_sm 0.100000 0.100000
+row 1
+  fx delay_ins
+  range 0 7
+  p time 0.600000 0.600000
+  c type 0.000000
+  p type 0.000000 0.000000
+  c sync 1.000000
+  p sync 1.000000 1.000000
+  p feedback 0.527500 0.650228
+  p tone 0.800000 0.197024
+  p mix 0.000000 0.303552
+  p out_gain 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 2
+  fx particulizer
+  range 0 7
+  focus 0.060749
+  p rate 0.602885 0.602885
+  p size 0.523282 0.899954
+  c pitch 1.000000
+  p pitch 1.000000 1.000000
+  p spray 0.000000 0.000000
+  p reverse 1.000000 1.000000
+  p mix 0.000000 0.194179
+  p out_gain 0.500000 0.742619
+  c width 0.000000
+  p width 0.000000 0.000000
+  c sync 1.000000
+  p sync 1.000000 1.000000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 3
+  fx shimmer_ins
+  range 0 7
+  p time 0.000000 0.152934
+  c pitch 0.500000
+  p pitch 0.500000 0.500000
+  p shimmer 0.600000 0.554874
+  p damp 0.300000 0.486269
+  p tone 0.500000 0.714472
+  p mix 0.000000 1.000000
+  p out_gain 0.500000 0.500000

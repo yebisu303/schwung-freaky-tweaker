@@ -73,8 +73,8 @@ Deleteを押しながら
 　　Triplet (SyncでLoopLenが
 　　1/128〜1/4の拍長に)
 　3Band EQ (ノブ2〜):
-　　FreqHi / FreqMid /
-　　FreqLow
+　　FreqLow / FreqMid /
+　　FreqHi
 　BeatRepeat / Roll /
 　　Reverse / RhythmicGate:
 　　Triplet
@@ -87,6 +87,12 @@ Deleteを押しながら
 　Particulizer: Pitch /
 　　Stereo Width / Sync /
 　　Triplet
+　ReSynth: Scan (HPF) /
+　　Scan (LPF) / OSC Type /
+　　Octave / Voice
+　　(FX Focusはありません。
+　　Scanで音程を拾う帯域を
+　　絞ります)
 　MIDI Tool: MIDI Ch など
 　　(MIDI Note は Triplet も)
 
@@ -111,6 +117,19 @@ Deleteを押しながら
 　TriggerがSTOPのときだけ
 　鳴り、RUNに戻すか解除すると
 　止まります。
+
+■ Sample (Sampler)
+　サンプルの置き場所は3つ。
+　一覧にはこの順で出ます。
+　bank/ : 今のバンクの中
+　user/ : Samples/Schwung/
+　　FreakyTweaker
+　factory/ : モジュール同梱
+　user/ か factory/ の
+　サンプルを選ぶと、少しして
+　今のバンクへコピーされ、
+　bank/ のサンプルに
+　切り替わります。
 
 ■ Triplet
 　Rate / Time の拍長を

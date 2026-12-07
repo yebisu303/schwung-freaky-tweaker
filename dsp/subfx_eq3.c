@@ -1,10 +1,12 @@
 /* subfx_eq3.c — 3Band EQ (v1.9.32、Insert)
  *
  * ハイシェルフ / ピーク / ローシェルフの 3 段 (RBJ Audio EQ Cookbook の双二次フィルタ、直列)。
- *   Morph  : Hi / Mid / Low … 各バンドのゲイン (-26dB〜+6dB、既定 ±0dB、0.1dB 刻み)
- *   Common : FreqHi  200Hz〜18kHz (既定 2.5kHz、ハイシェルフの基準周波数)
+ *   Morph  : Low / Mid / Hi … 各バンドのゲイン (-26dB〜+6dB、既定 ±0dB、0.1dB 刻み)
+ *   Common : FreqLow 50Hz〜5kHz   (既定 303Hz、ローシェルフの基準周波数)
  *            FreqMid 30Hz〜20kHz  (既定 909Hz、ピークの中心周波数)
- *            FreqLow 50Hz〜5kHz   (既定 303Hz、ローシェルフの基準周波数)
+ *            FreqHi  200Hz〜18kHz (既定 2.5kHz、ハイシェルフの基準周波数)
+ *   並びは v1.11.0 で Hi / Mid / Low から Low / Mid / Hi へ逆にした (ユーザー指示 2026-12-05)。
+ *   パッチのファイルは key (hi / mid / low / f_hi / f_mid / f_low) で読むので、既存のパッチの値はずれない。
  *   Q は 3 バンドとも 0.71 固定 (v1.9.32 で QHi / QMid / QLow として一時的に出して実機で調整 →
  *   ユーザーが「全て初期値の 0.71 で OK」と決定し、v1.9.33 で Common から外して内部の定数にした)。
  *   ※ ユーザーの原案では FreqHi 50〜5kHz / FreqLow 200〜1.8kHz (既定 2.5kHz) だったが、
@@ -23,7 +25,7 @@
 #include <string.h>
 #include <stdio.h>
 
-enum { P_HI = 0, P_MID, P_LOW, P_FHI, P_FMID, P_FLOW, EQ_NP };
+enum { P_LOW = 0, P_MID, P_HI, P_FLOW, P_FMID, P_FHI, EQ_NP };
 
 #define EQ_G_MIN   (-26.f)
 #define EQ_G_MAX   (6.f)
@@ -35,12 +37,12 @@ static const float F_MAX[3] = { 18000.f, 20000.f, 5000.f };
 
 /* パラメータ表。周波数は対数軸 (f = min * (max/min)^n)。既定値の norm は n = ln(f/min) / ln(max/min) で求めた値 */
 static const sfx_param_desc_t P_EQ[EQ_NP] = {
-    { "hi",   "Hi",      "dB", -26.f, 6.f, 0.8125f, 0, 320, 0 },      /* 0dB = 26/32。320 段 = 0.1dB 刻み */
+    { "low",  "Low",     "dB", -26.f, 6.f, 0.8125f, 0, 320, 0 },      /* 0dB = 26/32。320 段 = 0.1dB 刻み */
     { "mid",  "Mid",     "dB", -26.f, 6.f, 0.8125f, 0, 320, 0 },
-    { "low",  "Low",     "dB", -26.f, 6.f, 0.8125f, 0, 320, 0 },
-    { "f_hi", "FreqHi",  "Hz", 200.f, 18000.f, 0.561297f, 0, 0, 1 },  /* 2.5kHz */
-    { "f_mid","FreqMid", "Hz", 30.f,  20000.f, 0.524607f, 0, 0, 1 },  /* 909Hz */
+    { "hi",   "Hi",      "dB", -26.f, 6.f, 0.8125f, 0, 320, 0 },
     { "f_low","FreqLow", "Hz", 50.f,  5000.f,  0.391236f, 0, 0, 1 },  /* 303Hz */
+    { "f_mid","FreqMid", "Hz", 30.f,  20000.f, 0.524607f, 0, 0, 1 },  /* 909Hz */
+    { "f_hi", "FreqHi",  "Hz", 200.f, 18000.f, 0.561297f, 0, 0, 1 },  /* 2.5kHz */
 };
 
 typedef struct { float b0, b1, b2, a1, a2; } bq_c;

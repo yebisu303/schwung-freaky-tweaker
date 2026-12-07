@@ -1,0 +1,36 @@
+# Freaky Tweaker patch 24
+version 3
+used 1
+modified 1
+color 0 255 103
+row 0
+  fx reverse
+  range 0 7
+  p rate 0.370826 0.363636
+  p trigger 1.000000 1.000000
+  p mix 0.350324 1.000000
+  p out_gain 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 1
+  fx delay_ins
+  range 0 7
+  p time 0.454546 0.454546
+  c type 1.000000
+  p type 1.000000 1.000000
+  c sync 1.000000
+  p sync 1.000000 1.000000
+  p feedback 0.736882 0.837856
+  p tone 0.800000 0.800000
+  p mix 0.000000 0.148293
+  p out_gain 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 2
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000
+row 3
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000

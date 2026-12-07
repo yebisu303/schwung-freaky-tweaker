@@ -1,0 +1,58 @@
+# Freaky Tweaker patch 18
+version 3
+used 1
+modified 1
+color 0 108 255
+row 0
+  fx pitchshift
+  range 0 7
+  p pitch 1.000000 1.000000
+  p lfo_rate 0.000000 0.000000
+  p lfo_amount 0.000000 0.000000
+  p lfo_trig 1.000000 1.000000
+  p mix 0.000000 0.401999
+  p out_gain 0.500000 0.527774
+  c bend_time 0.000000
+  p bend_time 0.000000 0.000000
+  c bend_fall 0.000000
+  p bend_fall 0.000000 0.000000
+row 1
+  fx filter
+  range 0 7
+  p cutoff 1.000000 0.445119
+  p reso 0.000000 0.300001
+  p type 0.000000 0.000000
+  p drive 0.000000 0.140000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c env_amt 0.500000
+  p env_amt 0.500000 0.500000
+  c env_atk 0.010000
+  p env_atk 0.010000 0.010000
+  c env_rel 0.083333
+  p env_rel 0.083333 0.083333
+  c env_sm 0.100000
+  p env_sm 0.100000 0.100000
+row 2
+  fx reverb_ins
+  range 0 7
+  curve -0.196094
+  p time 0.000000 0.740942
+  p damp 1.000000 0.034037
+  p predelay 0.000000 0.000000
+  p tone 0.723541 0.845024
+  p mix 0.000000 1.000000
+  p out_gain 0.500000 0.225058
+row 3
+  fx eq3
+  range 0 7
+  curve -0.163028
+  p low 0.812500 0.813617
+  p mid 0.812500 0.717453
+  p hi 0.812500 0.717399
+  c f_low 0.391236
+  p f_low 0.391236 0.391236
+  c f_mid 0.524607
+  p f_mid 0.524607 0.524607
+  c f_hi 0.561297
+  p f_hi 0.561297 0.561297

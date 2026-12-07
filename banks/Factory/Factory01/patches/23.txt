@@ -1,0 +1,30 @@
+# Freaky Tweaker patch 23
+version 3
+used 1
+modified 1
+color 255 255 92
+row 0
+  fx roll
+  range 0 7
+  focus 0.757791
+  p rate 0.284302 0.272727
+  p trigger 1.000000 1.000000
+  p mix 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 1
+  fx bitcrush
+  range 0 7
+  p bits 0.000000 0.000000
+  p rate 0.000000 0.597688
+  p mix 0.000000 1.000000
+  p out_gain 0.500000 0.500000
+row 2
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000
+row 3
+  fx -
+  range -1 -1
+  p volume 0.000000 0.000000

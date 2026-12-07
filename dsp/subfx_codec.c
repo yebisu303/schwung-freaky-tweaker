@@ -23,7 +23,14 @@
 #include <math.h>
 #include <stdio.h>
 #include "subfx.h"
-#include "pvoc.h"
+#include "blur.h"
+
+/* Blur の窓の長さ (サンプル、2 のべき)。遅れ = これ - 1 サンプル。
+ * 64 / 128 / 256 / 512 をユーザーが実機で聴き比べ、512 (11.6ms) に決定 (2026-12-04)。短いほど低い単音に効かなくなる
+ * (ピーク検出がビン 2 以上なので、512 で約 172Hz 未満、256 で約 345Hz 未満、128 で約 690Hz 未満が素通し) */
+#ifndef CD_BLUR_N
+#define CD_BLUR_N 512
+#endif
 
 #define CD_N_BANDS 4
 /* バンドの区切り (Hz)。上から順に落ちていく */
@@ -32,8 +39,9 @@ static const float CD_SPLIT_HZ[CD_N_BANDS - 1] = { 300.f, 1200.f, 4000.f };
 typedef struct {
     int sr;
     float bitrate_n, warble_n, hf_n, blur_n, mix_n;
-    /* Blur 用の位相ボコーダ (L/R)。Wet をここに通してから Mix する */
-    pvoc_t pvL, pvR;
+    /* Blur 用の位相スミア (L/R)。Wet をここに通してから Mix する。
+     * v1.10.0 試作: pvoc (窓 2048、遅れ 58ms) をやめ、窓の短い専用の STFT (blur.c) にした。遅れ = CD_BLUR_N - 1 サンプル */
+    blur_t pvL, pvR;
     float *wetL, *wetR;             /* 1 ブロックぶんの Wet を溜める */
     float *blrL, *blrR;             /* ボコーダを通した Wet */
 
@@ -95,7 +103,7 @@ static void *cd_create(int sr) {
     c->bitrate_n = P[0].def_norm; c->warble_n = P[1].def_norm;
     c->hf_n = P[2].def_norm; c->blur_n = P[3].def_norm; c->mix_n = P[4].def_norm;
     c->frame_len = (int)(0.026f * sr);      /* MP3 のフレーム ≒ 26ms */
-    pvoc_init(&c->pvL, sr); pvoc_init(&c->pvR, sr);
+    blur_init(&c->pvL, CD_BLUR_N); blur_init(&c->pvR, CD_BLUR_N);
     c->wetL = (float *)calloc(1024, sizeof(float));
     c->wetR = (float *)calloc(1024, sizeof(float));
     c->blrL = (float *)calloc(1024, sizeof(float));
@@ -109,7 +117,6 @@ static void *cd_create(int sr) {
 }
 static void cd_destroy(void *s) {
     cd_t *c = (cd_t *)s; if (!c) return;
-    pvoc_free(&c->pvL); pvoc_free(&c->pvR);
     free(c->wetL); free(c->wetR); free(c->blrL); free(c->blrR);
     free(c->dlyL); free(c->dlyR); free(c);
 }
@@ -118,7 +125,7 @@ static void cd_reset(void *s) {
     memset(c->lpL, 0, sizeof c->lpL); memset(c->lpR, 0, sizeof c->lpR);
     memset(c->band_env, 0, sizeof c->band_env);
     memset(c->dlyL, 0, (size_t)c->dlylen * sizeof(float));
-    pvoc_reset(&c->pvL); pvoc_reset(&c->pvR);
+    blur_reset(&c->pvL); blur_reset(&c->pvR);
     memset(c->dlyR, 0, (size_t)c->dlylen * sizeof(float));
     c->frame_pos = 0; c->dlyw = 0; c->outlpL = c->outlpR = 0.f;
 }
@@ -265,17 +272,15 @@ static void cd_process(void *s, float *L, float *R, int frames) {
          * 比を離す方式 (v1.8.1) は 50% を超えると音程の変化が聞こえた。
          * 比は 1.0 に固定し、代わりに**合成位相をランダムにずらす** (位相スミア)。
          * 周波数は触らないのでピッチはそのまま、ビン同士の位相関係だけが崩れる。 */
-        pvoc_set_ratio(&c->pvL, 1.0);
-        pvoc_set_ratio(&c->pvR, 1.0);
         /* 0..1 では 100% でも -24dB 止まりだったので、上限を広げて確実に壊す。
          * 振幅まで乱す案 (v1.8.3) は音の変わり方が好ましくなかったので、
          * 位相だけを乱す方式に戻した (v1.8.4)。 */
         float sm = blur * 3.f;
-        pvoc_set_smear(&c->pvL, sm);
-        pvoc_set_smear(&c->pvR, sm);
+        blur_set_smear(&c->pvL, sm);
+        blur_set_smear(&c->pvR, sm);
         /* 元の Wet を取っておき、ボコーダ出力と混ぜる */
-        pvoc_process(&c->pvL, c->wetL, c->blrL, frames);
-        pvoc_process(&c->pvR, c->wetR, c->blrR, frames);
+        blur_process(&c->pvL, c->wetL, c->blrL, frames);
+        blur_process(&c->pvR, c->wetR, c->blrR, frames);
         float k = blur;                                          /* ブレンド量 */
         for (int n = 0; n < frames; n++) {
             c->wetL[n] = c->wetL[n] * (1.f - k) + c->blrL[n] * k;

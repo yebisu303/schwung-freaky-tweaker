@@ -42,7 +42,7 @@ const LED_REFRESH_MS = 3000;
 
 /* ---- Line In について ----
  * 外部入力は、Move の Sampling 画面でモニターを On にすれば Move 本体の音として最終ミックスに入り、そのまま FX がかかる。
- * モニターを使わない場合は System Settings の Line In (既定 Off、v1.9.31) を On にすると DSP が入力メールボックスを足す
+ * モニターを使わない場合は System Settings の Line In (v1.9.31。既定は v1.11.0 から On) が On だと DSP が入力メールボックスを足す
  * (両方 On だと同じ音が 2 回入る。v1.9.28〜30 は合流処理ごと削除していた)。ケーブル検出は下の pollLineIn()。 */
 /* ---- MIDI モニタ (ボタンのCC番号を調べる用) ----
  * true にすると、デフォルト画面のフッタに直近に受信したCC/ノートを表示する。
@@ -54,7 +54,7 @@ const LED_REFRESH_MS = 3000;
  * draw_image が使えない/画像が無い環境では自動的に飛ばす。 */
 const SPLASH_MS = 2000;
 /* module.json の version と揃えること (JS から module.json は読めないため) */
-const MODULE_VERSION = "1.9.49";
+const MODULE_VERSION = "1.11.0";
 const SPLASH_PATH = "/data/UserData/schwung/modules/overtake/freakytweaker/img/splash.png";
 let splashUntil = 0;
 let splashDead = false;
@@ -112,7 +112,7 @@ const SEQ_LOCK = 0.02;
 const SEQ_CLOCK_OUT = true;
 
 /* ---- Line In のケーブル検出 (v1.9.31) ----
- * 合流させるかどうかは System Settings の Line In (既定 Off) が決める。ここはケーブル接続の検出だけで、
+ * 合流させるかどうかは System Settings の Line In (既定 On) が決める。ここはケーブル接続の検出だけで、
  * 未接続時は audio_in が内蔵マイクになるため DSP 側で混ぜない (スピーカーとのフィードバック防止)。 */
 const LINE_IN_POLL_MS = 1000;
 let lineInLast = -1;
@@ -808,6 +808,28 @@ const HELP_FXSEL = [
     "Back: close help",
 ];
 
+/* System Settings (v1.10.0)。画像が使えないときの文字版 */
+const HELP_SYSTEM = [
+    "= System Settings =",
+    "enc: pick an item",
+    "MainBtn: enter / edit",
+    "Back: one level up",
+    "Delete+MainBtn: default",
+    "-- File --",
+    "Patch Bank Load/Save",
+    "/Rename/Delete",
+    "Factory: read only",
+    "edits are autosaved",
+    "-- name entry --",
+    "pads = keys on screen",
+    "...: abc/ABC/123/sym",
+    "<-: delete  OK: done",
+    "-- others --",
+    "Audio / MIDI /",
+    "Sequencer settings",
+    "Mute: close help",
+];
+
 /* Edit Mode / Morph Edit (Start/End) */
 const HELP_MORPH = [
     "= Morph Edit =",
@@ -942,12 +964,13 @@ const HELP_DIR = "/data/UserData/schwung/modules/overtake/freakytweaker/img/";
  * 高さは画像から取れないのでここに書く。差し替えたら必ず更新すること。
  * 画像は scripts/render_help.py で原稿 (docs/help_*) から作る (v1.9.9〜)。最後に表示される高さをここへ写す。 */
 const HELP_IMG = {
-    main:    [ { file: "help_main_en.png",    h: 1624 }, { file: "help_main_ja.png",    h: 1540 } ],
+    main:    [ { file: "help_main_en.png",    h: 1636 }, { file: "help_main_ja.png",    h: 1540 } ],
     fxsel:   [ { file: "help_fxsel_en.png",   h: 520 },  { file: "help_fxsel_ja.png",   h: 532 } ],
     morph:   [ { file: "help_morph_en.png",   h: 748 },  { file: "help_morph_ja.png",   h: 712 } ],
-    common:  [ { file: "help_common_en.png",  h: 1708 }, { file: "help_common_ja.png",  h: 1612 } ],
-    patch:   [ { file: "help_patch_en.png",   h: 2008 }, { file: "help_patch_ja.png",   h: 2020 } ],
+    common:  [ { file: "help_common_en.png",  h: 1984 }, { file: "help_common_ja.png",  h: 1840 } ],
+    patch:   [ { file: "help_patch_en.png",   h: 1840 }, { file: "help_patch_ja.png",   h: 1828 } ],
     playing: [ { file: "help_playing_en.png", h: 1468 }, { file: "help_playing_ja.png", h: 1480 } ],
+    system:  [ { file: "help_system_en.png",  h: 1624 }, { file: "help_system_ja.png",  h: 1648 } ],   /* v1.10.0。v1.11.0 で Line-In Gate を追記 */
 };
 /* いまの表示言語 (status から。既定は日本語) */
 function helpLang() { return (status && status.help_lang === 0) ? 0 : 1; }
@@ -971,6 +994,7 @@ function drawHelpImage(kind, sc) {
 /* いまどの画面のヘルプを出すか。drawHelp の呼び出し元とは独立に status で決める。 */
 function helpKind() {
     if (!status) return "main";
+    if (status.sys_menu) return "system";   /* v1.10.0: System Settings を開いているときはその説明 */
     if (status.fxsel_row >= 0) return "fxsel";
     if (status.common_row >= 0) return "common";
     if (status.patch_mode || status.shift) return status.seq_run ? "playing" : "patch";
@@ -985,6 +1009,7 @@ const HELP_ROWS = {
     common:  HELP_COMMON,
     patch:   HELP_PATCH_STOP,
     playing: HELP_PATCH_RUN,
+    system:  HELP_SYSTEM,
 };
 
 /* ヘルプのスクロールバー (v1.9.40、ユーザー仕様)。画面の右端 x=127 に幅 1・高さ 8 ドット (v1.9.40 は 3) の白いバーだけを描き
@@ -1035,7 +1060,8 @@ function drawHelp() {
 function drawSampleList() {
     const l = status.list;
     if (!l || !l.items) return;
-    print(2, 0, "Sample " + (l.cur + 1) + "/" + l.n, 1);
+    /* バンク一覧 (System Settings > File、v1.10.0 Phase 3) も同じ形で届く。そのときは見出しに動作の名前 (title) を出す */
+    print(2, 0, l.title ? String(l.title) : ("Sample " + (l.cur + 1) + "/" + l.n), 1);
     /* 枠は DSP が教える行 (sel) に描く。見出し (フォルダ名) の行が挟まるので、
      * ファイル番号から行を計算してはいけない (v1.9.29 まではずれていた) */
     const sel = (typeof l.sel === "number") ? l.sel : (l.cur - (l.first || 0));
@@ -1049,19 +1075,33 @@ function drawSampleList() {
 /* 設定画面の値の x (右寄せ)。v1.9.43: 触れている行の枠 (x=127) に文字が重なっていたので 2 ドット左へ (ユーザー指定) */
 function settingValueX(v) { return rightX(v) - 2; }
 
+/* System Settings (Shift + Mute)。v1.10.0 Phase 2 で 2 階層 + ジョグ操作になった (SPEC §4)。
+ * status.sys = [階層 (0 = 最上段 / 1 = 項目), カテゴリ, その階層のカーソル, 値を編集中か]、pnames / pvals = その階層の行。
+ * 見出しは最上段が "System Settings"、その下はカテゴリ名。カーソルの行は Edit Mode と同じ枠 (draw_rect)、
+ * 値の編集中は値だけを白黒反転 (文字 + 周囲 1 ドットを白で塗り、黒で描く。広い面積は塗らない: 液晶に線が出る) */
+const SYS_CATS = ["File", "Audio", "MIDI", "Sequencer"];
 function drawSystemMenu() {
-    print(2, 0, "System Settings", 1);
+    const sys = status.sys || [0, 0, 0, 0];
+    const lv = sys[0] | 0, cat = sys[1] | 0, cur = sys[2] | 0, edit = sys[3] | 0;
+    /* sys[4] = 1: Audio > Line-In Gate のページ (v1.11.0) */
+    print(2, 0, lv === 0 ? "System Settings" : ((sys[4] | 0) ? "Line-In Gate" : String(SYS_CATS[cat] || "")), 1);
     const names = status.pnames || [];
     const vals = status.pvals || [];
-    /* v1.9.43: 6 項目。一番下の行の枠が画面に収まるよう行全体を 2 ドット上へ (y=14〜54)、
-     * 下の "any button: close" は削除 (ユーザー指定) */
+    const tw = (t) => (typeof text_width === "function") ? text_width(t) : t.length * 6;   /* 末尾の字間 1 ドット込み */
     for (let i = 0; i < names.length && i < 6; i++) {
         const y = 14 + i * 8;
-        print(2, y, String(names[i]), 1);                 /* "K1" などの接頭辞は出さない (v1.9.17) */
+        print(2, y, String(names[i]), 1);
         const v = String(vals[i] !== undefined ? vals[i] : "");
-        print(settingValueX(v), y, v, 1);
-        /* K1〜7 にタッチしている行は Morph Edit と同じ枠線で示す */
-        if (status.touch && status.touch.knob === i + 1) draw_rect(0, y - 2, 128, 7 + 4, 1);
+        if (v) {
+            const x = settingValueX(v);
+            if (i === cur && edit) {
+                fill_rect(x - 1, y - 1, tw(v) - 1 + 2, 7 + 2, 1);
+                print(x, y, v, 0);
+            } else {
+                print(x, y, v, 1);
+            }
+        }
+        if (i === cur) draw_rect(0, y - 2, 128, 7 + 4, 1);
     }
 }
 
@@ -1184,6 +1224,7 @@ function drawPatchSelect() {
         /* Looper を使っていないときは Edit Mode と同じく左下に導線 (v1.9.43、ユーザー指定)。
          * v1.9.44: 上の行 (4 行目、y=49〜55) と 1 ドット空けるため y=57 (Looper のゲージと同じ高さ) */
         print(2, 57, "M: Manual", 1);
+        drawNotSaved(57);
     }
 }
 
@@ -1212,6 +1253,15 @@ function drawRowSummary(top, step) {
         print(numberedRowX(label), y, label, hl);
         if (status.mutes && status.mutes[r]) print(128 - 4 * 6 - 2, y, "Mute", hl);
     }
+}
+
+/* "!Not saved!" (SPEC §7): Factory バンクを読み取り専用で開いている間、最下段に右寄せで出す (y=57。Edit Mode / Patch Mode 共通)。
+ * 出すのは Edit Mode (行を編集していない) と Patch Mode (Looper 未使用) だけ */
+function drawNotSaved(y) {
+    if (!status.bank_ro) return;
+    const t = "!Not saved!";
+    const w = (typeof text_width === "function") ? text_width(t) : t.length * 6;
+    print(128 - w, y, t, 1);
 }
 
 function drawMain() {
@@ -1249,6 +1299,7 @@ function drawMain() {
         print(2, 56, SHOW_LED_DEBUG
             ? ("trk=" + TRACK_LED_MODE + " on=" + TRACK_LED_ON)
             : "M: Manual", 1);
+        drawNotSaved(57);   /* v1.10.0: Patch Mode と同じ y=57 に揃える (ユーザー仕様) */
     }
 }
 
@@ -1276,6 +1327,80 @@ function drawOscVolOverlay() {
     /* 白枠の内側は 1px 以上あけて文字 = 内側の黒い枠 */
     print(x0 + Math.floor((w - w1) / 2), y0 + 4, l1, 1);
     print(x0 + Math.floor((w - w2max) / 2), y0 + 4 + 10, l2, 1);
+}
+
+/* 画面中央の枠付きの箱 (drawOscVolOverlay と同じ黒 → 白 → 黒の 3 重枠)。lines = 中央寄せの文字の行。
+ * buttons があれば最下段に並べ、sel 番目を白黒反転する (文字 + 周囲 1 ドット) */
+function drawBoxOverlay(lines, buttons, sel) {
+    const tw = (t) => (typeof text_width === "function") ? text_width(t) : t.length * 6;
+    const ink = (t) => tw(t) - 1;
+    const rows = lines.filter((t) => t !== "");
+    const gap = 12;                                          /* ボタンどうしの間 */
+    let inner = 0;
+    for (const t of rows) inner = Math.max(inner, ink(t));
+    let bw = 0;
+    if (buttons) { for (const t of buttons) bw += ink(t); bw += gap * (buttons.length - 1); inner = Math.max(inner, bw); }
+    const nrow = rows.length + (buttons ? 1 : 0);
+    const w = Math.min(128, inner + 8), h = nrow * 7 + (nrow - 1) * 3 + (buttons ? 2 : 0) + 8;
+    const x0 = Math.floor((128 - w) / 2), y0 = Math.floor((64 - h) / 2);
+    fill_rect(x0, y0, w, h, 0);
+    draw_rect(x0 + 1, y0 + 1, w - 2, h - 2, 1);
+    let y = y0 + 4;
+    for (const t of rows) { print(x0 + Math.floor((w - ink(t)) / 2), y, t, 1); y += 10; }
+    if (buttons) {
+        y += 2;
+        let x = x0 + Math.floor((w - bw) / 2);
+        for (let i = 0; i < buttons.length; i++) {
+            if (i === sel) { fill_rect(x - 1, y - 1, ink(buttons[i]) + 2, 9, 1); print(x, y, buttons[i], 0); }
+            else print(x, y, buttons[i], 1);
+            x += ink(buttons[i]) + gap;
+        }
+    }
+}
+/* 命名画面 (v1.10.0 Phase 4、SPEC §6)。status.name = { t: 見出し, s: 入力中の名前, lbl: ページの名前, k: 26 セルの文字, cur: カーソルのセル }。
+ *   y=0  見出し (左) / ページの名前 (右)
+ *   y=9  入力中の名前 + "_"
+ *   y=17 区切り線
+ *   その下 8 列 × 4 行 (1 セル 16×11、文字は中央)。セル 26 = "..." / 27〜29 = space (3 セル分、実線の枠) / 30 = "<-" / 31 = "OK"
+ * カーソルのセルは白黒反転 (セルの大きさだけ塗る) */
+const NAME_ROW_Y = [20, 31, 42, 53];
+function drawNaming() {
+    const n = status.name;
+    const tw = (t) => (typeof text_width === "function") ? text_width(t) : t.length * 6;
+    const ink = (t) => tw(t) - 1;
+    const keys = String(n.k || "");
+    const cur = n.cur | 0;
+    print(2, 0, String(n.t || ""), 1);
+    const lbl = String(n.lbl || "");
+    print(128 - ink(lbl) - 2, 0, lbl, 1);
+    print(2, 9, String(n.s || "") + "_", 1);
+    fill_rect(0, 17, 128, 1, 1);
+    /* 1 つのキー: x0 から幅 w のセルの中央に label。sel なら白黒反転 */
+    const key = (x0, w, y, label, sel) => {
+        const x = x0 + Math.floor((w - ink(label)) / 2);
+        if (sel) { fill_rect(x0, y - 2, w, 11, 1); print(x, y, label, 0); }
+        else print(x, y, label, 1);
+    };
+    for (let i = 0; i < 26; i++) {
+        const c = keys.charAt(i);
+        if (!c || c === " ") continue;                       /* 空のセル */
+        key((i % 8) * 16, 16, NAME_ROW_Y[i >> 3], c, i === cur);
+    }
+    const y4 = NAME_ROW_Y[3];
+    key(32, 16, y4, "...", cur === 26);
+    if (cur !== 27) draw_rect(48, y4 - 2, 48, 11, 1);        /* space の輪郭 (実線)。カーソルがあるときは全体を反転 */
+    key(48, 48, y4, "space", cur === 27);
+    key(96, 16, y4, "<-", cur === 30);
+    key(112, 16, y4, "OK", cur === 31);
+}
+
+/* 確認ダイアログ (Cancel / OK) と通知 (v1.10.0 Phase 3、SPEC §7)。status.dlg = { t: 1 確認 / 2 通知, sel, msg: [3 行] } */
+function drawDialog() {
+    const d = status.dlg;
+    if (!d) return;
+    const msg = (d.msg || []).map(String);
+    if (d.t === 1) drawBoxOverlay(msg, ["Cancel", "OK"], d.sel ? 1 : 0);
+    else drawBoxOverlay(msg, ["OK"], 0);
 }
 
 globalThis.tick = function () {
@@ -1340,7 +1465,7 @@ globalThis.tick = function () {
         /* ヘルプ中はスクロールに追従させるため常に再描画する */
         /* Momentary 中は Session が点滅するので描き直しを続ける */
         if (status.patch_mode || status.shift || status.edit_row >= 0 || status.common_row >= 0 || status.help ||
-            status.list || status.sys_menu || status.loop_set || status.ka >= 0) needsRedraw = true;
+            status.list || status.sys_menu || status.loop_set || status.ka >= 0 || status.bank_q || status.bank_done) needsRedraw = true;
         /* OSC 音量: 値が変わったら 1 秒表示 (起動直後の最初の値は表示しない) */
         if (typeof status.osc_vol_seq === "number") {
             if (oscVolSeq >= 0 && status.osc_vol_seq !== oscVolSeq) oscVolUntil = Date.now() + OSC_VOL_SHOW_MS;
@@ -1368,7 +1493,8 @@ globalThis.tick = function () {
     }
     /* ヘルプはどの画面からでも開ける。内容は helpKind() が画面ごとに選ぶ。 */
     if (status.help) { drawHelp(); return; }
-    if (status.list) drawSampleList();
+    if (status.sys_menu && status.name) drawNaming();
+    else if (status.list) drawSampleList();
     else if (status.sys_menu) drawSystemMenu();
     else if (status.loop_set) drawLooperSettings();
     else if (status.ka >= 0) drawKnobAssign();
@@ -1376,6 +1502,12 @@ globalThis.tick = function () {
     else if (status.patch_mode || status.shift) drawPatchSelect();
     else if (status.edit_row >= 0 || status.common_row >= 0) drawEdit();
     else drawMain();
+    /* 確認ダイアログ / 通知は System Settings の上に重ねる */
+    if (status.sys_menu && status.dlg) drawDialog();
+    /* 走行中のバンクのロード待ち: 切り替わる瞬間まで出しっぱなし (SPEC §5)。ダイアログが出ている間はそちらを優先 */
+    else if (status.bank_q) drawBoxOverlay(["Bank load queued"], null, -1);
+    /* 完了メッセージ "Bank Loaded!" / "Bank Saved!" / "Bank Renamed!" / "Bank Deleted!" (同じ箱。DSP が出している間だけ届く) */
+    else if (status.bank_done) drawBoxOverlay([String(status.bank_done)], null, -1);
     if (oscVolUntil > 0) {
         if (Date.now() < oscVolUntil) drawOscVolOverlay();
         else oscVolUntil = 0;

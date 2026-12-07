@@ -1,0 +1,44 @@
+# Freaky Tweaker patch 25
+version 3
+used 1
+modified 1
+color 72 175 124
+row 0
+  fx bitcrush
+  range 0 7
+  p bits 0.000000 0.000000
+  p rate 0.000000 0.500261
+  p mix 1.000000 0.352536
+  p out_gain 0.500000 0.500000
+row 1
+  fx saturator
+  range 0 7
+  p drive 0.000000 0.025130
+  c char 0.000000
+  p char 0.000000 0.000000
+  p tone 1.000000 1.000000
+  p mix 0.000000 0.504508
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.355340
+row 2
+  fx filter
+  range 0 7
+  curve 0.501878
+  p cutoff 1.000000 0.000000
+  p reso 0.000000 0.651988
+  p type 0.000000 0.000000
+  p drive 0.000000 0.140000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.447432 0.500000
+  c env_amt 0.899238
+  p env_amt 0.899238 0.899238
+  c env_atk 0.010000
+  p env_atk 0.010000 0.010000
+  c env_rel 0.068656
+  p env_rel 0.068656 0.068656
+  c env_sm 0.035993
+  p env_sm 0.035993 0.035993
+row 3
+  fx -
+  range -1 -1
+  p volume 1.000000 0.000000

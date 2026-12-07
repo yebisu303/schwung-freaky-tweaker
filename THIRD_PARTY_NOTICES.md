@@ -78,6 +78,13 @@ Do not reuse them commercially; if you fork this project for commercial purposes
 ロゴを含む画像 (`img/splash.png`、`scripts/help_header.png`、ヘルプ画像 `img/help_*.png` の上端) は
 本リポジトリの MIT ライセンスの対象外で、フォントの利用条件 (非商用) に従います。
 
+## 5. Factory samples — original recordings (MIT)
+
+The samples in `samples/*.wav` are **not third-party material**: they were recorded by the author (Yebisu303)
+from the author's own hardware, and are distributed under the MIT License of this repository.
+
+`samples/*.wav` は作者 (Yebisu303) が自身の機材から録音したもので、本リポジトリの MIT ライセンスで配布します。
+
 ---
 
 "Ableton" and "Move" are trademarks of Ableton AG. This project is not affiliated with,

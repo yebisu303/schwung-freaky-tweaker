@@ -1,0 +1,61 @@
+# Freaky Tweaker patch 20
+version 3
+used 1
+modified 1
+color 255 255 99
+row 0
+  fx delay
+  range 0 7
+  p send 0.000000 0.000000
+  p time 0.350000 0.350000
+  c type 0.000000
+  p type 0.000000 0.000000
+  c sync 0.000000
+  p sync 0.000000 0.000000
+  p feedback 0.400000 0.400000
+  p tone 0.800000 0.800000
+  p return 0.000000 0.000000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 1
+  fx euclidsampler
+  range 0 7
+  c sample 0.800000
+  file sample factory/RIDE_1.wav
+  c mode 0.457430
+  p mode 0.457430 0.457430
+  p pitch 0.500000 0.500000
+  p decay 1.000000 1.000000
+  p rate 0.545455 0.363636
+  p steps 0.666667 0.666667
+  p events 0.253959 0.518876
+  p rotate 0.000000 0.000000
+  p volume 0.369968 0.367075
+  c trigdly 0.500000
+  p trigdly 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 2
+  fx delay_ins
+  range 0 7
+  p time 0.454546 0.454546
+  c type 0.000000
+  p type 0.000000 0.000000
+  c sync 1.000000
+  p sync 1.000000 1.000000
+  p feedback 0.527500 0.522500
+  p tone 0.800000 0.800000
+  p mix 0.000000 0.045630
+  p out_gain 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 3
+  fx reverb_ins
+  range 0 7
+  curve -0.408970
+  p time 0.000000 0.538930
+  p damp 0.402500 0.000000
+  p predelay 0.000000 0.000000
+  p tone 0.867500 0.921730
+  p mix 0.000000 0.242503
+  p out_gain 0.500000 0.202500

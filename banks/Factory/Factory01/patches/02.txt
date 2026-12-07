@@ -1,0 +1,54 @@
+# Freaky Tweaker patch 02
+version 3
+used 1
+modified 1
+color 255 153 24
+row 0
+  fx codec
+  range 0 7
+  p bitrate 1.000000 0.919014
+  p warble 0.500000 0.156014
+  p hf_cut 1.000000 1.000000
+  p blur 0.000000 0.191539
+  p mix 0.000000 1.000000
+  p out_gain 0.500000 0.593270
+row 1
+  fx resynth
+  range 0 7
+  focus 0.488615
+  curve 0.044375
+  c scan_hpf 0.237699
+  p scan_hpf 0.237699 0.237699
+  c scan_lpf 1.000000
+  p scan_lpf 1.000000 1.000000
+  c osc_type 0.266028
+  p osc_type 0.266028 0.266028
+  c octave 0.574869
+  p octave 0.574869 0.574869
+  c voice 0.547607
+  p voice 0.547607 0.547607
+  p shape 0.000000 0.000000
+  p porta 0.043760 0.000000
+  p attack 0.000000 0.000000
+  p release 0.000000 0.000000
+  p mix 0.000000 1.000000
+  p osc_vol 0.706785 1.000000
+row 2
+  fx bitcrush
+  range 0 7
+  p bits 0.000000 0.535000
+  p rate 0.439757 0.341437
+  p mix 0.000000 1.000000
+  p out_gain 0.499095 0.500000
+row 3
+  fx eq3
+  range 0 7
+  p low 0.812500 0.875825
+  p mid 0.812500 0.827239
+  p hi 0.812500 0.843419
+  c f_low 0.391236
+  p f_low 0.391236 0.391236
+  c f_mid 0.524607
+  p f_mid 0.524607 0.524607
+  c f_hi 0.561297
+  p f_hi 0.561297 0.561297

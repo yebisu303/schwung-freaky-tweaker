@@ -1,0 +1,56 @@
+# Freaky Tweaker patch 01
+version 3
+used 1
+modified 1
+color 235 0 132
+row 0
+  fx dubsiren
+  range 1 7
+  curve 0.223006
+  p pitch 0.000000 0.985659
+  c osc_shape 0.013923
+  p osc_shape 0.013923 0.013923
+  p decay 0.062458 0.070259
+  c lfo_shape 0.000000
+  p lfo_shape 0.000000 0.000000
+  p lfo_depth 0.500000 0.500000
+  p lfo_rate 1.000000 0.120893
+  p volume 0.000000 0.146047
+  c low_cut 0.000000
+  p low_cut 0.000000 0.000000
+row 1
+  fx filter
+  range 0 7
+  p cutoff 0.000000 0.556390
+  p reso 0.000000 0.300001
+  p type 1.000000 1.000000
+  p drive 0.000000 0.077392
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.592924
+  c env_amt 0.500000
+  p env_amt 0.500000 0.500000
+  c env_atk 0.010000
+  p env_atk 0.010000 0.010000
+  c env_rel 0.083333
+  p env_rel 0.083333 0.083333
+  c env_sm 0.100000
+  p env_sm 0.100000 0.100000
+row 2
+  fx tapeecho
+  range 0 7
+  curve 1.000000
+  c mode 0.322495
+  p mode 0.322495 0.322495
+  p rate 0.454545 0.454545
+  c sync 1.000000
+  p sync 1.000000 1.000000
+  p intensity 0.907493 0.867148
+  p balance 0.402500 0.402500
+  p mix 0.000000 0.347628
+  p out_gain 0.500000 0.500000
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 3
+  fx -
+  range -1 -1
+  p volume 0.000000 0.556390

@@ -83,6 +83,7 @@ extern const subfx_class_t subfx_flanger;
 extern const subfx_class_t subfx_noise;
 extern const subfx_class_t subfx_chorus;
 extern const subfx_class_t subfx_codec;
+extern const subfx_class_t subfx_resynth;   /* v1.11.0 */
 extern const subfx_class_t subfx_particulizer;
 extern const subfx_class_t subfx_phaser;
 extern const subfx_class_t subfx_pitchshift;
@@ -124,6 +125,7 @@ static const subfx_class_t *g_registry[] = {
     &subfx_particulizer,
     &subfx_phaser,
     &subfx_pitchshift,
+    &subfx_resynth,          /* ReSynth (v1.11.0) */
     &subfx_reverb_insert,
     &subfx_reverse,
     &subfx_rhythmgate,

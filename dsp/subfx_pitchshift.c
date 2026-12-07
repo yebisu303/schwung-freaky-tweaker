@@ -84,6 +84,16 @@
 #define PS_OCT_WARM_MS   40.f     /* フィルタバンクを回し始めてから乗り換えるまで待つ時間 (低域の立ち上がり) */
 #define PS_OCT_XFADE_MS  15.f
 #define PS_TIGHT_MARGIN  48.0     /* Tight B: 基準遅延の余裕 (サンプル) */
+/* Tight のブロック長 (v1.9.51): ブロック長 × |drift| を一定 (PS_TIGHT_GD_MS × 1.0) にする = ピッチの変化量が大きいほど短い。
+ * グラニュラーの遅れは「ブロック長 × |drift| / 2」で決まるので、+1200ct (drift 1.0) では 25ms のブロックで遅れが半分になる。
+ * 2 本のヘッドの位相合わせには「周期 ≤ ブロック長 × |drift| / 2 = 12.5ms」(80Hz 以上) が要り、積を一定にすればこの条件も
+ * ピッチによらず同じ。下限 25ms (これより短いと 80Hz 以下が揃わない)、上限 50ms (従来の長さ。長くすると Bend 中の
+ * 先読みが遠くなり遅れが増える)。+700ct (drift 0.5) 以下は従来どおり 50ms。
+ * ユーザー報告「Rise 中のヨレ」の 2 つ目の要素 (Rise 中に遅れが 0 → 約 20ms まで伸び、到達でサブバンドの 2〜11ms へ戻る) を
+ * 和らげる。方式上なくせはしない */
+#define PS_TIGHT_GD_MS   25.f
+#define PS_TIGHT_GMIN_MS 25.f
+#define PS_TIGHT_GMAX_MS 50.f
 #define PS_MIN_DIV      2         /* division表の 1/64 から (0=1/128, 1=1/96 は除く) */
 
 typedef struct { float env; float hold; } ps_env_t;   /* Tight 用の包絡 (ps_env_step) */
@@ -389,8 +399,16 @@ static void ps_gr_step(ps_gr_t *g, const ps_ctx_t *cx, const ps_gcfg_t *gc,
     *oL = inL; *oR = inR;
     if (!cx->run_gr) return;
 
-    const double grain = gc->grain;
+    double grain = gc->grain;
     const double drift = cx->drift;
+    if (gc->min_base) {
+        /* Tight: ブロック長 × |drift| を一定に (v1.9.51、上の PS_TIGHT_GD_MS を参照) */
+        double dd = fabs(drift); if (dd < 1e-4) dd = 1e-4;
+        grain = (double)(PS_TIGHT_GD_MS * 0.001f * cx->sr) / dd;
+        double gmin = (double)(PS_TIGHT_GMIN_MS * 0.001f * cx->sr), gmax = (double)(PS_TIGHT_GMAX_MS * 0.001f * cx->sr);
+        if (grain < gmin) grain = gmin;
+        if (grain > gmax) grain = gmax;
+    }
     /* 【ゼロクロス区切り (文献の「区切り位置の探索」)】
      * ブロック長は目安の長さを基準に、**入力の基本周期の整数倍**にする。
      * 2本のブロックは半周ずれて重なるので、その遅延差 (grain*|drift|*0.5) が
@@ -466,6 +484,21 @@ static void ps_gr_step(ps_gr_t *g, const ps_ctx_t *cx, const ps_gcfg_t *gc,
             if (da2 > dmax) dmax = da2;
         }
         double base_new = dmax * Gmax + Gmax * 0.5 + 64.0;
+        /* --- 2 本のヘッドの位相合わせ (v1.9.50) ---
+         * 2 本の読み出し位置の差が入力周期の整数倍なら、重ね合わせで打ち消し合わない。これまではブロック長を
+         * 周期の倍数に合わせることで揃えていたが、Bend / FX Amount の掃引でピッチが動いている間は切れ目ごとに
+         * drift も dmax も違うため、2 本の基準遅延の差が周期の端数になり、半周期ずれた区間で打ち消し合っていた
+         * (実測: Rise 中の 10ms RMS が 0.2〜0.45 まで凹む区間が 15〜28%。ユーザー報告の「Rise 中のヨレ」)。
+         * ここでは、新しいブロックを始めるヘッドの基準遅延を「もう一方のヘッドの**今の**読み出し位置との差が
+         * 周期の整数倍」になるよう切り上げる。以後 2 本は同じ drift で動くので差は保たれ、ピッチが動いていても
+         * 揃ったまま。安定状態でブロック長の合わせが効いているときは差が 0 で何も変わらない。
+         * 切り上げなので遅れが最大 1 周期ぶん増える (220Hz で 4.5ms)。周期推定が無い (無音・雑音) ときは従来どおり */
+        double per_al = (double)g->period_est;
+        int align = (!init && per_al > 4.0 && per_al < grain * 2.0);
+        #define PS_ALIGN_A(ba_) do { if (align && cut_a) { double dbn = g->base_b + g->off_b, offn = pa * g->grain_a * drift; \
+            double k = ceil(((ba_) + offn - dbn) / per_al - 1e-9); (ba_) = dbn - offn + k * per_al; } } while (0)
+        #define PS_ALIGN_B(bb_) do { if (align && cut_b) { double dan = g->base_a + g->off_a, offn = pb * g->grain_b * drift; \
+            double k = ceil(((bb_) + offn - dan) / per_al - 1e-9); (bb_) = dan - offn + k * per_al; } } while (0)
         if (gc->min_base) {
             /* FX Amount で Pitch を掃引している最中は、このブロックが終わるまでに drift が
              * さらに深くなる。今の速さが続くものとして、そのぶんを上乗せしておく
@@ -481,16 +514,33 @@ static void ps_gr_step(ps_gr_t *g, const ps_ctx_t *cx, const ps_gcfg_t *gc,
              * 後半は次の A の長さ (= cur_grain。A の切れ目直後に確定済み)」の平均になる */
             double len_b = 0.5 * g->grain_a + 0.5 * g->cur_grain;
             if (g->grain_b > len_b) len_b = g->grain_b;
-            double ba = (up ? dmax * g->grain_a * 1.05 : 0.0) + PS_TIGHT_MARGIN;
-            double bb = (up ? dmax * len_b * 1.05 : 0.0) + PS_TIGHT_MARGIN;
+            /* Bend の先読みは Gmax (ブロック長の目安の 2 倍) ではなく、そのブロック自身の長さで (v1.9.51)。
+             * Gmax だと Bend の遠い先の drift で深さを決めてしまい、遅れが余計に増えていた */
+            double dma = dmax, dmb = dmax;
+            if (cx->bending) {
+                double d0 = fabs(drift); double dt0 = fabs(1.0 - cx->ratio_target); if (dt0 > d0) d0 = dt0;
+                d0 += cx->rt_slope * Gmax;
+                double pa_ = cx->bend_pos + cx->bend_inc * g->grain_a; if (pa_ > 1.0) pa_ = 1.0; else if (pa_ < 0.0) pa_ = 0.0;
+                double pb_ = cx->bend_pos + cx->bend_inc * len_b;      if (pb_ > 1.0) pb_ = 1.0; else if (pb_ < 0.0) pb_ = 0.0;
+                double xa = fabs(1.0 - exp((double)cx->cents_full * pa_ * (0.6931471805599453 / 1200.0)));
+                double xb = fabs(1.0 - exp((double)cx->cents_full * pb_ * (0.6931471805599453 / 1200.0)));
+                dma = d0 > xa ? d0 : xa; dmb = d0 > xb ? d0 : xb;
+            }
+            double ba = (up ? dma * g->grain_a * 1.05 : 0.0) + PS_TIGHT_MARGIN;
+            double bb = (up ? dmb * len_b * 1.05 : 0.0) + PS_TIGHT_MARGIN;
+            PS_ALIGN_A(ba); PS_ALIGN_B(bb);
             if (init)  { g->base_a = ba; g->base_b = bb; }
             if (cut_a) g->base_a = ba;
             if (cut_b) g->base_b = bb;
         } else {
+            double bna = base_new, bnb = base_new;
+            PS_ALIGN_A(bna); PS_ALIGN_B(bnb);
             if (init)  g->base_a = g->base_b = base_new;
-            if (cut_a) g->base_a = base_new;
-            if (cut_b) g->base_b = base_new;
+            if (cut_a) g->base_a = bna;
+            if (cut_b) g->base_b = bnb;
         }
+        #undef PS_ALIGN_A
+        #undef PS_ALIGN_B
         if (init)  { g->off_a = pa * g->grain_a * drift; g->off_b = pb * g->grain_b * drift; }
         if (cut_a) g->off_a = pa * g->grain_a * drift;
         if (cut_b) g->off_b = pb * g->grain_b * drift;

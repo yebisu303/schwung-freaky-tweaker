@@ -17,7 +17,7 @@
 最大4系統のFXを、右端エンコーダ「**FX Amount**」の位置ひとつでモーフィングする
 **単体動作(Overtake)エフェクター**。Moveの通常UIを完全に乗っ取って動作する。
 
-> 現在のバージョン: **v1.9.49** (`module.json`)。FX は 31 種 (Insert 21 / Send 4 / Sound Generator 3 / MIDI Tool 3)。
+> 現在のバージョン: **v1.11.0** (`module.json`)。FX は 32 種 (Insert 22 / Send 4 / Sound Generator 3 / MIDI Tool 3)。
 > ほかに非表示の FX が 1 つ (Noise Gate。v1.9.0 で選択画面から外した。コードと登録は残してある)。
 
 > **⚠ 使う前に: Schwung の設定 Shortcuts → Open With を `Shift+Vol` にしてください。**
@@ -28,8 +28,8 @@
 > Manual の「Patch Mode (Seq再生中)」の頁にも記載している
 
 **Move本体で鳴らした音にFXがかかる。** 外部入力も、Move の Sampling 画面でモニターを On にしておけば
-Move 本体の音として最終ミックスに入るので、そのままFXがかかる (v1.9.28)。モニターを使わずにモジュールで
-取り込みたいときは System Settings の **Line In** を On にする (v1.9.31、既定 Off)。
+Move 本体の音として最終ミックスに入るので、そのままFXがかかる (v1.9.28)。モニターを使わなくても、System Settings の
+**Line In** が On (v1.11.0 から既定) ならモジュールが取り込む。**モニターを On にするときは Line In を Off にする** (同じ音が二重に入る)。
 
 パッドで「どのノブ位置から、どのノブ位置まで、どのパラメータをどう動かすか」を決めておき、
 本番ではノブ1本を回すだけで複数のFXが同時に、狙ったカーブで変化する。
@@ -41,6 +41,7 @@ Move 本体の音として最終ミックスに入るので、そのままFXが�
 - [全体像](#全体像)
 - [コントロールマップ](#コントロールマップ)
 - [System Settings](#system-settings-shift--mute--v13)
+- [Patch Bank](#patch-bank-v1100)
 - [ステップシーケンサ](#ステップシーケンサ)
 - [Looper](#looper-v11)
 - [画面の表記](#画面の表記)
@@ -105,6 +106,7 @@ freakytweaker/
 │   ├── subfx_flanger.c      … Flanger
 │   ├── subfx_effgate.c      … Gate (旧 EffectiveGate)
 │   ├── subfx_pitchshift.c   … PitchShifter
+│   ├── subfx_resynth.c      … ReSynth (v1.11.0)
 │   ├── subfx_particulizer.c … Particulizer (グラニュラー)
 │   ├── subfx_roll.c         … Roll / BeatRepeat
 │   ├── subfx_rhythm.c       … RhythmicGate / Reverse
@@ -116,7 +118,8 @@ freakytweaker/
 │   ├── subfx_midinote.c     … MIDI Note (MIDI Tool)
 │   ├── subfx_midicc.c       … Control Change (MIDI Tool)
 │   ├── subfx_midipc.c       … Program Change (MIDI Tool)
-│   ├── pvoc.c/.h            … 位相ボコーダ (Shimmer / PitchShifter / Blur)
+│   ├── pvoc.c/.h            … 位相ボコーダ (Shimmer / PitchShifter)
+│   ├── blur.c/.h            … 短い窓の位相スミア (Lo-Fi Codec の Blur、v1.10.0)
 │   ├── octaver.c/.h         … サブバンド分割 + 位相倍化 / 半減 (PitchShifter の Tight A、±1 オクターブ専用)
 │   ├── fdn.c/.h             … 8次 FDN リバーブ (Shimmer)
 │   ├── focus.c/.h           … FX Focus (行ごとの帯域分割、LR4)
@@ -126,21 +129,23 @@ freakytweaker/
 │   ├── seq.c/.h             … ステップシーケンサ
 │   ├── mapping.c/.h         … 行モデルと Amount→パラメータ補間
 │   ├── clock.c/.h           … 外部MIDIクロック(24ppqn) BPM推定 + 内部BPM
-│   ├── patches.c/.h         … パッチの永続化 (patches/NN.txt, キー名ベース)
+│   ├── patches.c/.h         … パッチの永続化 (<バンク>/patches/NN.txt, キー名ベース)
+│   ├── bank.c/.h            … Patch Bank (v1.10.0): バンクの置き場所 / 一覧 / コピー / 名前の検査 / 起動時の解決
 │   ├── leds.c/.h            … パッドLED (グラデーション/カーソル/点滅)
 │   ├── palette_rgb.c/.h     … LEDパレットの実RGB値 + OKLCH 階調 (fxm_shade_ramp)
 │   ├── audio_fx_api_v2.h / schwung_api.h / plugin_api_v1.h / host/
 │   │                        … 本家ヘッダの vendor コピー (ABI保証。更新時は再コピー)
 ├── docs/VIDEO_SCRIPT.md     … 説明動画用レジュメ
 ├── docs/HELP_JA.md          … ヘルプ画像の日本語原稿 (旧・1 枚時代)
-├── docs/help_ja/ja_*.txt    … ヘルプ画像の日本語原稿 (画面別 6 枚、v1.8.12 で校正)
+├── docs/help_ja/ja_*.txt    … ヘルプ画像の日本語原稿 (画面別 7 枚。7 = System Settings、v1.10.0)
 ├── docs/help_en/en_*.txt    … ヘルプ画像の英語原稿 (同上の英訳、v1.8.12)
 ├── img/                     … 画像はすべてここ (v1.8.7 で直下から移動。実機でも freakytweaker/img/)
-│   ├── help_<画面>_<en|ja>.png … ヘルプ画像 (6画面 × 2言語 = 12枚。v1.9.9〜 scripts/render_help.py で原稿から生成)
+│   ├── help_<画面>_<en|ja>.png … ヘルプ画像 (7画面 × 2言語 = 14枚。v1.9.9〜 scripts/render_help.py で原稿から生成)
 │   ├── splash.png           … 起動時スプラッシュ (これと help_*.png だけを配布する)
 ├── CHANGELOG.md             … 変更履歴 (v1.9.28 で追加。リリースノートの元)
 ├── samples/                 … ファクトリーサンプル (Sampler の factory/。build.sh が dist へコピー)
-├── test/test_main.c         … DSPロジックテスト (1107件)
+├── banks/Factory/           … Factory バンク (v1.10.0。読み取り専用。build.sh が dist へコピー。banks/User は配布しない)
+├── test/test_main.c         … DSPロジックテスト (1291件)
 ├── test/ui/harness.mjs      … ui.js スモークテスト (全画面状態を描画して例外を検出)
 ├── scripts/
 │   ├── build.sh             … test / クロスビルド
@@ -222,6 +227,10 @@ Edit Mode では Delete を修飾キーに使うので切らない。Delete + FX
 
 デフォルト画面 / PATCH SELECT / PATCH MODE で有効。外部MIDIクロック受信中はそちらが優先される。
 
+**int / auto (ジョグ長押しで切り替え)**: **既定は auto (v1.11.0、ユーザー仕様。それまでは毎回 int で起動)**。auto は入力のキックから検出したテンポを使い、
+まだ検出できていない間は内部 BPM で動く。auto 中にジョグを回すと、そのときのテンポを引き継いで int になる。
+**状態は `settings.txt` の `bpm_auto` に覚える** (切り替えた直後に UI スレッドで書く。`bank` の行より前)。
+
 ### Looper
 
 | 操作 | 機能 |
@@ -249,6 +258,30 @@ Morph Edit と同じく、K1〜7 に触れている行を枠線で囲む。
 
 ## System Settings (Shift + Mute) — v1.3
 
+**v1.10.0 で 2 階層に (Patch Bank の追加に伴う変更)**: 最上段は **File / Audio / MIDI / Sequencer** の 4 カテゴリ。
+操作はジョグだけで、ノブは使わない。
+
+| 操作 | 動作 |
+|---|---|
+| ジョグを回す | 項目を選ぶ (編集中は値を変える) |
+| ジョグを押す | 下の階層へ / 値のある項目は編集の開始と確定 (編集中は値が白黒反転) |
+| Back | 1 つ上の階層へ。最上段では閉じる |
+| Delete + ジョグ押し | その項目を既定値へ |
+| Mute | System Settings のヘルプ (v1.10.0) |
+| それ以外のボタン | 閉じる (ノブ / Delete / Shift では閉じない) |
+
+| カテゴリ | 項目 |
+|---|---|
+| File | Patch Bank Load / Patch Bank Save / Patch Bank Rename / Patch Bank Delete (下記「Patch Bank」) |
+| Audio | Line In |
+| MIDI | MIDI Clock Out / MIDI Clock Delay |
+| Sequencer | Seq Mode / Punch-In Quantize / Automation Slew |
+
+**Shift + Mute はどの画面からでも System Settings へ移る** (v1.10.0、ユーザー仕様)。FX Select / Morph Param Edit / Common /
+Looper Settings を開いていた場合、その画面は閉じ、System Settings を閉じても戻らない (Edit Mode / Patch Mode の別は保つ)。
+以前は元の画面を開いたまま重ねていて、その項目名と値 (原音行の Volume など) が System Settings の枠に出ていた。
+各項目の意味と値の動き方は v1.9.51 までと同じ (下の表の「ノブ」の列は v1.9.51 までの割り当て)。
+
 | 項目 | 選択肢 | 既定 | 意味 |
 |---|---|---|---|
 **v1.9.43 で並べ替え (ユーザー指定)**: K1 Seq Mode / K2 Line In / K3 MIDI Clock Out / K4 MIDI Clock Delay / K5 Punch-In Quantize /
@@ -258,7 +291,8 @@ K6 Automation Slew。「Punch-In Qntz」は「Punch-In Quantize」に。下の�
 | ノブ | 項目 | 選択肢 | 既定 | 意味 |
 |---|---|---|---|---|
 | K1 | **Seq Mode** | Standard / Direct Jump | Standard | パターン切替のタイミング。Standard は**今のパターンが 1 周してから**、Direct Jump は**走行位置を保ったまま即時**。**Shift+STEP と Undo+STEP (1 周再生) の両方に効く** (v1.4.3) |
-| K2 | **Line In** (v1.9.31) | On / Off | Off | 外部入力 (入力メールボックス) をモジュールで取り込んで原音に足すか。**Move の Sampling 画面でモニターを On にしているときは Off のまま** (同じ音が二重に入る)。On でもケーブル未検出の間は足さない (下記「外部入力 (Line In)」) |
+| K2 | **Line In** (v1.9.31) | On / Off | On (v1.11.0〜。それまでは Off) | 外部入力 (入力メールボックス) をモジュールで取り込んで原音に足すか。**Move の Sampling 画面でモニターを On にしているときは Off にする** (同じ音が二重に入る)。On でもケーブル未検出の間は足さない (下記「外部入力 (Line In)」) |
+| — | **Line-In Gate** (v1.11.0、Audio。当初の名称は Noise Gate) | 下のページへ | Threshold Off | **Line In の音だけ**にかけるノイズゲート (Move 内部の音にはかけない)。Audio の一覧で押し込むと 1 階層下のページに入る: Threshold (Off、-60.0〜0.0dB、0.1dB 刻み。既定 Off = ゲートを通さない) / Attack (0.1〜100ms、既定 0.2ms) / Hold (0〜500ms、既定 100ms) / Release (1〜1000ms、既定 16ms)。処理は非表示の FX「NoiseGate」(`subfx_mod.c`) をそのまま使う。settings.txt の `ng_thresh` (0 = Off、1〜601) / `ng_attack` / `ng_hold` / `ng_release` (0〜200 段)。status の `sys` の 5 つ目が 1 のときこのページ (題は Line-In Gate) |
 | K3 | **MIDI Clock Out** (v1.9.27) | On / Off | On | MIDI クロック (と Start / Stop) を送出するか。**On でも、Move 本体が MIDI クロックを送出している間は送らない** (下記) |
 | K4 | **MIDI Clock Delay** (v1.9.23) | -100〜+100ms (1 ノッチ 1ms、速く回すと最大 4ms) | +0ms | 送出する MIDI クロックの位相をずらす。+ で遅く、- で早く (下記) |
 | K5 | **Punch-In Quantize** | Off / 1/16 / 1/8 / 1/4 / 1/2 / 1bar | Off | 走行中の手動パンチインをその刻みにクォンタイズする |
@@ -360,6 +394,49 @@ v1.3.6 までは一律で解除していたため、Toggle を選んでも Punch
 復帰後の出力 RMS が 旧 = 0 (無音のまま) → 新 = 5573 (原音 5572 と同等)、`patch_active` 1 → 0。
 ゲートの無いシーケンスを 1 周再生しただけなら、ユーザーの Toggle はそのまま保たれる。
 Rec 点灯中 (Step Rec / Punch-In Rec) は従来どおり Punch-In 固定。
+
+## Patch Bank (v1.10.0)
+
+パッチ 32 個 + シーケンス 16 個 + サンプルを **バンク (フォルダ)** 単位で持ち、System Settings > File で切り替える。
+
+```
+Factory (読み取り専用): <module_dir>/banks/Factory/<名前>/
+User                  : /data/UserData/UserLibrary_base/Schwung/FreakyTweaker/banks/User/<名前>/
+    patches/NN.txt   … 1 個以上あればバンクとみなす
+    sequences/NN.txt
+    samples/         … そのバンクが使うサンプル (Sampler の bank/)
+```
+
+- **起動時**: `settings.txt` の最後の行 `bank <root>/<名前>` のバンクを開く。記録が無ければ最初の User バンク、
+  User バンクが 1 つも無ければ Factory01 を `User<年月日>` としてコピーして開く
+- **自動保存**: 編集は最後の操作の 1.5 秒後に今のバンクへ書く (1 回の status 呼び出しにつき 1 ファイル、UI スレッド)。
+  パッチ切り替え・バンク切り替え・終了のときも書く。バンク切り替えでは切り替え前のバンクの 32 パッチすべてを書く
+- **Load**: 一覧 (Factory → User、名前順。今のバンクに `*`) から選ぶ。停止中は次のブロックで、走行中は次の小節の頭で切り替える
+  (それまで `Bank load queued`)。ファイルの読み込みは UI スレッド、オーディオスレッドはメモリ上の入れ替えだけ。
+  Factory を選ぶと確認 (`This bank is / Protected. Save as / a User bank?`) → OK で名前を付けて User バンクへ保存して開く。
+  Cancel / Back は一覧へ戻る (Factory を直接は開かない)
+- **Save**: 今の内容を別の User バンクへ (`<Save to New>` で新規、既存は上書き確認)。保存先が今のバンクになる
+- **Rename / Delete**: User バンクのみ。今のバンクは消せない (`Load another bank first.`)
+- **完了の表示**: `Bank Loaded!` / `Bank Saved!` / `Bank Renamed!` / `Bank Deleted!` を 1 秒 (ボタンを押すと消える)
+- **名前**: 20 文字まで。先頭のドット・空白と `/ \ : * ? " < > |` は使えない。大文字小文字だけ違う名前は同じとみなす
+- **命名画面**: 画面のキーが 32 パッドに対応 (8 列 × 4 段)。文字は白、`...` (文字種 abc / ABC / 123 / 記号) は緑、space は黄、
+  `<-` は青、OK は赤。ジョグで選んで押し込みでも入力できる (Shift + ジョグ = 文字種)。Back で取り消し
+- **`!Not saved!`**: 書き込めないバンクを開いている間、Edit Mode / Patch Mode の右下 (y=57) に出す
+
+### サンプルの置き場所 (Sampler)
+
+一覧は **bank/ → user/ → factory/** の順 (最大 256 個)。
+
+| 表示 | 実体 |
+|---|---|
+| bank/ | 今のバンクの `samples/` |
+| user/ | `/data/UserData/UserLibrary/Samples/Schwung/FreakyTweaker` |
+| factory/ | `<module_dir>/samples` |
+
+user/ か factory/ のサンプルを選ぶと、最後の操作の 1.5 秒後にそのファイルを今のバンクの `samples/` へコピーし (同名は上書き)、
+パッチの参照を bank/ に付け替える。バンクを別名で保存するときも、参照しているサンプルをコピー先へ取り込む
+(バンクのフォルダだけで完結する)。取り込みに失敗したら `Sample load err!`。
+一覧の作り直しは起動時・バンクのロード時・取り込み時だけ (ファイルを足したらバンクを読み直す)。
 
 ## ステップシーケンサ
 
@@ -591,7 +668,7 @@ Playボタン + タップテンポで走らせる。
 
 ### 保存
 
-シーケンスは `<module_dir>/sequences/NN.txt` に **1シーケンス1ファイル**で保存する。
+シーケンスは今のバンクの `sequences/NN.txt` に **1シーケンス1ファイル**で保存する (v1.10.0〜。それまでは `<module_dir>/sequences/`)。
 
 ### 実装上の注意
 
@@ -733,7 +810,7 @@ FX SELECT に入るとパッドの表示も通常表示に戻る。
 
 ## FX一覧
 
-全 31 種。FX SELECT 画面はこのカテゴリ順 (`subfx_registry.c` の `g_registry[]` の順) に並び、
+全 32 種。FX SELECT 画面はこのカテゴリ順 (`subfx_registry.c` の `g_registry[]` の順) に並び、
 各カテゴリ内は名称の A-Z 順。**太字** = Common パラメータ (モーフィングしない単一値)。
 全 FX の Common 画面の先頭に **Amt Curve** が、Insert / Send 系ではその次に **FX Focus** が付く (下記)。
 
@@ -741,7 +818,7 @@ FX SELECT に入るとパッドの表示も通常表示に戻る。
 
 | FX | パラメータ (エンコーダ1 → 順に) |
 |---|---|
-| 3Band EQ (v1.9.32、id `eq3`) | Hi / Mid / Low (Morph、-26〜+6dB) / **FreqHi** / **FreqMid** / **FreqLow** (Common)。Q は 0.71 固定 (v1.9.33)。InGain / OutGain / Mix / FX Focus なし |
+| 3Band EQ (v1.9.32、id `eq3`) | Low / Mid / Hi (Morph、-26〜+6dB) / **FreqLow** / **FreqMid** / **FreqHi** (Common。並びは v1.11.0 で逆にした)。Q は 0.71 固定 (v1.9.33)。InGain / OutGain / Mix / FX Focus なし |
 | BeatRepeat | Rate / Interval / Trigger / Mix / OutGain / **Triplet** (Rate のみ切替。Interval は混在テーブルのまま) |
 | BitCrush | Bits(16→1bit) / Rate(1→64x) / Mix / OutGain |
 | Chorus | Rate / Depth / Mix / OutGain |
@@ -753,6 +830,7 @@ FX SELECT に入るとパッドの表示も通常表示に戻る。
 | Particulizer | Rate(sync可) / Size / **Pitch** / Spray / Reverse / Mix / OutGain / **Stereo Width** / **Sync** / **Triplet** (v1.9.20 で Sync を Width の後ろへ) |
 | Phaser | Rate / Depth / Feedback / Mix / OutGain |
 | PitchShifter | Pitch / LFO Rate / LFO Amount / LFO Trig / Mix / OutGain / **Bend(Rise)** / **Bend(Fall)** |
+| ReSynth (v1.11.0) | OSC Shape / Portamento / Attack / Release / Mix / OSC Volume (OutGain なし) / **Scan (HPF)** / **Scan (LPF)** / **OSC Type** / **Octave** / **Voice**。FX Focus なし |
 | Reverb(Insert) | Time / Damp / PreDelay / Tone / Mix / OutGain |
 | Reverse | Rate / Trigger / Mix / OutGain / **Triplet** |
 | RhythmicGate | Rate(1/32以上) / Trigger / Amount / Duty / Smooth / OutGain / **Triplet** |
@@ -1143,8 +1221,9 @@ Sampler (Roll の Rate) / MIDI Note (Rate と Gate Time)。
 - Common 画面の名前「Release Echo」は `4:` 込みで 14 文字。値が 7 文字以下の画面では名前の列を 14 文字まで広げる (下記「パラメータ名」)
 
 **3Band EQ (Insert、v1.9.32)** — ハイシェルフ / ピーク / ローシェルフの直列 (RBJ Audio EQ Cookbook の双二次)。
-- Morph: Hi / Mid / Low = 各バンドのゲイン -26〜+6dB (既定 0dB、0.1dB 刻み = 320 段)
-- Common: FreqHi 200Hz〜18kHz (既定 2.5kHz) / FreqMid 30Hz〜20kHz (既定 909Hz) / FreqLow 50Hz〜5kHz (既定 303Hz)。対数軸
+- Morph: Low / Mid / Hi = 各バンドのゲイン -26〜+6dB (既定 0dB、0.1dB 刻み = 320 段)
+- Common: FreqLow 50Hz〜5kHz (既定 303Hz) / FreqMid 30Hz〜20kHz (既定 909Hz) / FreqHi 200Hz〜18kHz (既定 2.5kHz)。対数軸
+- 画面の並びは v1.11.0 で Hi / Mid / Low から Low / Mid / Hi へ逆にした (Morph も Common も)。パッチのファイルは key で読むので、既存のパッチの値はずれない
   - ユーザー原案は FreqHi 50〜5kHz (303Hz) / FreqLow 200〜1.8kHz (2.5kHz) だったが、既定値が範囲外なので
     **Hi と Low を入れ替え、1.8kHz は 18kHz と解釈** (ユーザー承認)
   - **Q は 3 バンドとも 0.71 固定** (`EQ_Q`)。v1.9.32 では QHi / QMid / QLow (0.1〜18.0) を一時的に Common に出して実機で調整し、
@@ -1263,6 +1342,30 @@ out: あいうあいうあいたちつたちつたちなにぬなにぬなにま
     下げ方向は周期が長く (220Hz)、ゼロクロス 8 周期平均の測定窓が 36ms あるので誤差が大きい。
     Bend 中の隣接サンプル差の最大は 0.125 (880Hz 正弦波の理論最大と同じ = クリックなし)。
     ホスト経由のパンチイン: 押して 20〜70ms は 480Hz、600〜800ms で 880〜885Hz。2 回目も同じ
+- **Bend / 掃引中に 2 本のヘッドが打ち消し合わない** (v1.9.50、ユーザー報告「オクターブ上 + Bend(Rise) で、Rise 中だけ
+  リズムがヨレる」)。グラニュラーの 2 本の読み出しヘッドは、読み出し位置の差が入力周期の整数倍のとき打ち消し合わない。
+  v1.9.49 まではブロック長を周期の倍数に合わせることで揃えていたが、Bend / FX Amount の掃引でピッチが動いている間は
+  切れ目ごとに drift も基準遅延も違うため差が周期の端数になり、半周期ずれた区間で打ち消し合っていた
+  (実測、+1200ct Rise 1000ms、正弦波の 10ms RMS: 80Hz で最小 0.19・−3dB 以下が 95 区間中 27、220Hz で 0.33・19、880Hz で 0.21・22)。
+  v1.9.50 からは、新しいブロックを始めるヘッドの基準遅延を「もう一方のヘッドの今の読み出し位置との差が周期の整数倍」に
+  切り上げる (`ps_gr_step` の `PS_ALIGN_A/B`)。以後 2 本は同じ drift で動くので差は保たれる。安定状態でブロック長の合わせが
+  効いているときは差が 0 で何も変わらない。切り上げなので遅れが最大 1 周期ぶん増える (220Hz で 4.5ms)。
+  周期推定が無い (無音・雑音) ときは従来どおり
+  - 実測 (テスト、+1200ct、Rise 500 / 1000ms + Fall 500ms、80 / 220 / 440 / 880Hz): 10ms RMS の最小 0.82〜0.99、−3dB 以下の区間 0。
+    Fall 中の凹み (0.31〜0.42 まで落ちる区間があった) も消えた。離して 50ms の rms 5266 → 5652 (入力 5657)。
+    安定状態でも一部のピッチで揃えきれていなかった揺れが減る (Pitch 0.8 の 110Hz: 20ms RMS の最大/最小 1.67 → 1.03)。
+    タイミング (Rise 中の遅れの伸び) はこの修正では変わらない (方式上、遅延がピッチの変化量に比例するため) → v1.9.51 で下記
+- **ブロック長をピッチの変化量で縮める** (v1.9.51、ユーザー指示「念のため 2 も」)。グラニュラーの遅れは「ブロック長 × |drift| / 2」で
+  決まるので、Rise 中は 0 → 約 20ms (正弦波で 30ms) まで伸び、到達でサブバンド (2〜11ms) へ戻っていた。Tight のブロック長を
+  `PS_TIGHT_GD_MS (25ms) / |drift|` にして積を一定に (25〜50ms に制限。+700ct 以下は従来の 50ms のまま)。2 本のヘッドの位相合わせに
+  要る「周期 ≤ ブロック長 × |drift| / 2 = 12.5ms」(80Hz 以上) もピッチによらず同じになる。
+  あわせて Bend の先読み (基準遅延の深さ) を Gmax (目安の 2 倍) からそのブロック自身の長さに (Gmax だと遠い先の drift で深くしすぎていた)
+  - 実測 (テスト、+1200ct Rise 1000ms、ドラム風を 125ms ごと): 各発の遅れ 0.5 / 1.8 / 4.5 / 7.5 / 10.2 / 11.7 / 13.4 / 15.1 / 13.3ms
+    (v1.9.50: 0.5 / 3.0 / 6.6 / 9.4 / 11.9 / 13.5 / 15.2 / 15.8 / 16.9ms)。Rise 500ms: 最大 20.0 → 17.5ms。Rise 300ms: 20.8 → 18.6ms。
+    到達直前の正弦波の平均遅れ 30 → 19ms。クリック: 最大 20.5 → 16.0ms。到達後 (サブバンド) は変わらず 11ms (ドラム風) / 2ms (クリック)
+  - 音量の揺れは増えない (55〜880Hz、Pitch 0.5〜0.98 の 20ms RMS の最大/最小: 変化なし)。Rise 中の −3dB 以下の区間 0 のまま。
+    Fall の開始直後 (サブバンド → グラニュラーの乗り換え) の一瞬の凹みも 0.55 → 0.92〜1.00 (110 / 220 / 440Hz)
+  - 伸びはなくせない (25ms より短いブロックは 80Hz 以下が揃わない)。+700ct より上の安定状態もブロックが短くなる (遅れが減る)
 - **エンジン** … v1.9.7 で **Tight A に固定**した (Mode パラメータは廃止)。実機で 3 種を聴き比べた結果
   「Tight A 一択。フルミックスでの自然さは歴然」との判断。**3 種のコードはすべて残してある**ので、
   `subfx_pitchshift.c` の `PS_MODE` を変えれば切り替えられる (パラメータとして出し直す手順もそこに書いてある)。
@@ -1342,12 +1445,59 @@ out: あいうあいうあいたちつたちつたちなにぬなにぬなにま
 - `Blur` (v1.8.2) … Wet を**位相ボコーダ**に通し、**合成位相をランダムにずらす (位相スミア)** ことで
   濁らせる。周波数は触らないのでピッチは変わらず、ビン同士の位相関係だけが崩れる。
   0% = 素通し (ボコーダをバイパス、レイテンシも乗らない)、100% = 明らかに壊れた音。
+  **v1.10.0: 遅れを 58ms → 11.6ms に** (ユーザー要望「Blur を上げると原音に対する遅れが気になる」)。それまでは pvoc (窓 2048) を比 1.0 で
+  通していて、窓 + ホップ = 2560 サンプル遅れていた。Blur は比 1.0 固定なので、伸縮と読み戻しを省いた専用の短い窓の STFT (`dsp/blur.c`、
+  窓 512 / ホップ 128、位相の扱いは pvoc.c と同じ) に替えた。遅れ = 窓 - 1 サンプル。窓 64 / 128 / 256 / 512 を実機で聴き比べて 512 に決定。
+  短い窓ほど低い単音に効かない (ピーク検出がビン 2 以上: 512 で約 172Hz 未満が素通し)。Shimmer / PitchShifter の pvoc は変えていない。
+  実測 (5ms のバースト、Blur 100%): 57.4 → 11.1ms。440Hz の純度 Blur 25/50/75/100%: -3.3/-4.7/-12.1/-20.0 → -3.3/-4.4/-10.6/-26.6dB
   効きは「濁った音と元の Wet のブレンド量」で付ける (位相ボコーダは比が 1.0 から 0.5% 外れただけで
   -40dB 濁るので、ずれの量では「徐々に」にならない)。
   元ネタは Looper の旧アルゴリズム (v1.0.1) で「BPM を 0.1 変えただけで濁る」と評された音。
   比を離す方式 (v1.8.1) は 50% を超えると音程の変化が聞こえ、振幅まで乱す案 (v1.8.3) は
   音の変わり方が好ましくなかったので、位相だけを乱す方式に落ち着いた (v1.8.4)
 - ロード時は 320kbps/44.1kHz (無加工) → 64kbps/5kHz、Blur 0→60%、Mix 0→100 で、ノブを回すほど劣化する
+
+**ReSynth** (v1.11.0、ユーザー仕様) — 入力のスペクトルを半音単位で調べ、強い成分の音程にオシレータを重ねる Insert FX。
+
+| | パラメータ | 内容 |
+|---|---|---|
+| Common | Scan (HPF) / Scan (LPF) | 55Hz〜4kHz。**分析の対象にする帯域** (既定は全域)。FX Focus の代わり (この FX だけ FX Focus を出さない)。原音は絞らず、オシレータにも帯域の制限はかけない |
+| Common | OSC Type | Basic / Sine / Warm / Tri / Hollow / SoftSaw / Organ / Square / Pulse / Saw / VoxEe / VoxAh / Thin / Bell / Buzz / Metal / Noise (17 個) |
+| Common | Octave | -2〜+2 (オシレータの音程をオクターブ単位でずらす) |
+| Common | Voice | 1〜64 (同時に鳴らすオシレータの数。既定 4。上限 64 はユーザーが実機で確認: 50 を下回ると帯域ごとに声の取り合いが起き、原音を再合成し切るには 64 が適切) |
+| Morph | OSC Shape | 128 段階。OSC Type が Basic: Sin → Tri → Sqr → Saw → Noise を連続にモーフィング。波形を選んだとき: **Sine からその波形へモーフィング** (0% = Sine、100% = その波形) |
+| Morph | Portamento | 0〜2000ms (値の 2 乗) |
+| Morph | Attack | 1ms〜1s (対数) |
+| Morph | Release | 10ms〜4s (対数) |
+| Morph | Mix | 等パワー。0% = 原音のみ、100% = オシレータのみ |
+| Morph | OSC Volume | オシレータだけの音量。-inf〜+6dB (50% = 0dB)。原音には掛からない。**OutGain は無い** (性格が OSC に近いため、ユーザー指示。Insert の判定は `force_insert`) |
+
+- **分析**: L+R のモノラルを窓 4096 (93ms) の Hann で FFT し、512 サンプル (11.6ms) ごとに更新。55Hz (A1)〜約 4kHz のピークを
+  放物線補間で周波数にして最寄りの半音へ丸め、強い順に Voice 個を選ぶ。**基音の推定はしない** (倍音にもオシレータが付く)。
+  拾うのは一番強い成分の -28dB 以上かつ -60dBFS 以上。原音は遅らせない (オシレータの音程と音量が数十 ms 遅れて付いていく)
+- **声の割り当て**: 鳴らし続けている半音は同じ声が持つ (選ぶときに 1.4 倍して比べ、ちらつきを抑える)。新しい半音は空いている声へ。
+  鳴らし終えかけの声と同じ半音がまた現れたら、その声を続ける (鳴らし直しにしない)
+- **Portamento**: deck-jam-synth の VOICE「P CLASSIC」に準拠。音程 (半音) を時定数 = 時間 / 3 の 1 次遅れで目標へ寄せる。
+  **新しく鳴らす声は必ず「直前に鳴らした音」から滑り始める** (同じ分析フレームで鳴り始める声は全部「その前の音」から)。最初の音は滑らない
+- **音量**: 成分の振幅を目標に、上がるときは Attack、下がるときは Release の 1 次遅れ
+- **波形**: Basic の Sqr / Saw は polyBLEP。16 種の波形は加算合成で作った 1024 点 × 9 段 (倍音の上限 256〜1) を音程で使い分ける。
+  並びは倍音の少ない順 (実測のスペクトル重心)。音量は段ごとに RMS を揃える (ピークは 2.0 まで)。
+  Shape のモーフィングは Sine のテーブルとの直線の混ぜ合わせ (基音が打ち消し合わないよう、全テーブルの基音の位相を sin に揃えてある)。
+  最初の試作 (OSC Type = Basic / Wavetable、Shape で 16 種を切り替え) からユーザー指示で変更 (2026-12-05)
+- オシレータが 10kHz を超える場合はオクターブ単位で下げる。解除後は入力 0 で Release の余韻を鳴らし切る (`has_tail`)
+- 実測 (テスト): 440Hz 0.5 → 440.00Hz・振幅 0.497 / Octave -2〜+2 = 110 / 220 / 440 / 880 / 1760Hz / Mix 0% は入力と完全一致、50% は
+  原音 0.354・オシレータ 0.351 / 和音 0.3・0.2・0.1 を Voice 1〜3 で 1〜3 音ずつ / 450Hz → 440Hz / 55Hz・3951Hz も追従 /
+  220 → 440Hz の切り替え後の音程 (半音 57 → 69): Portamento 0ms は 150ms 後に 69.0、500ms は 62.4 → 65.4 (250ms) → 68.9 (800ms) /
+  Attack 1ms・Release 10ms でも立ち上がり 57ms・減衰 68ms (分析の窓のぶん)
+
+**Saturator (v1.11.0: 入力レベルによらない歪み量と音量)** — それまでは Drive が絶対的なゲインで、音量の補正も -12dBFS の正弦波での実測表だったので、
+小さい入力は歪まず原音より大きく、大きい入力は強く歪んで小さくなった (220Hz 正弦、Drive 12x: -42dBFS で +4.8dB / THD 0.5%、-3dBFS で -11.1dB / 36.7%)。
+Gate と同じ「過去 1 小節の RMS」を基準にする (ユーザー要望):
+1. 入力を 1 小節の RMS で割って基準 (-12dBFS の正弦波の RMS = 0.1768) に揃えてから Drive を掛ける (持ち上げは +40dB まで)。1 小節の平均なのでコンプレッサのようには働かない
+2. 歪ませた音と原音の 1 小節の RMS を測り続け、歪ませた音を原音の RMS に合わせる (始めの 1 小節は来たぶん全部の平均)
+- 以前の実測表と「Drive 最大で -10dB」の減衰はやめた。基準の初期値はホストの 1 小節平均 (`set_input_level`、Gate と同じ)
+- 実測 (テスト、Drive 12x、220Hz 正弦 -42 / -24 / -12 / -3dBFS): 原音との差 0.00dB、THD 24.5% で一定。Drive 1x / 20.5x / 40x で THD 1.3 / 32.1 / 37.7%、音量差 0.00dB。
+  ドラム的な素材 (減衰するノイズ) でも +0.1〜0.3dB (以前は -9.8〜+7.2dB)
 
 **Sampler** (旧 Euclid Sampler) — WAV のワンショットを鳴らす OSC 型 FX。
 Dub Siren と同じくゲート型で、パッチが有効な間だけ鳴る。
@@ -1417,7 +1567,7 @@ Dub Siren と同じくゲート型で、パッチが有効な間だけ鳴る。
   実測 (テスト、Euclid 16/16、Swing 58%): シーケンサのステップの頭との差 平均 +9.9ms / 最大 +19.7ms → 平均 +1.4ms / 最大 +2.7ms (1 ブロック以内)。
   Seq Trig Dly −50 / −100ms では 2 発目以降がちょうどその分早く鳴る (差 最大 +2.8ms)。Particulizer の Sync は従来どおり
 
-- **サンプルの置き場所は 2 か所** (v1.9.28)。どちらも 2 階層下まで走査し、`.wav` を集める (合わせて最大 64)。無ければ `(none)`
+- **サンプルの置き場所は 2 か所** (v1.9.28)。どちらも 2 階層下まで走査し、`.wav` を集める (合わせて最大 256。v1.10.0 で 64 から引き上げ)。無ければ `(none)`
   | 種別 | 場所 | 入れ方 |
   |---|---|---|
   | user | `/data/UserData/UserLibrary_base/Samples/Schwung/FreakyTweaker/` | Move のファイルブラウザ、`http://move.local/files/Samples/Schwung/FreakyTweaker` |
@@ -1777,6 +1927,9 @@ pthread は 3 の理由で使えず、fork もオーディオを扱うプロセ�
 
 `stat()` (GLIBC_2.33) も `access()` に置き換えた。build.sh はクロスビルド後に
 要求 GLIBC バージョンを表示する (現在は 2.29 が最大)。
+**Move 本体の glibc は 2.35** (2026-12-04 に `ssh ableton@move.local "/lib/libc.so.6"` で確認。`ldd` は本体に入っていない)。
+上の「2.34 を要求して起動しなかった」記録とは合わない (当時のファームが古かったか、原因が別だったかは未確認)。
+古いファームでも動くよう、要求は 2.29 以下のまま保つ。
 
 Move は BusyBox 環境で `ldd` が無い。
 
@@ -1912,7 +2065,7 @@ MIDI Tool の出口 (`set_midi_out`) は **FX を確保した瞬間に渡す**�
 | TapeStop | Sync / Curve (v1.9.34) / Release Echo (v1.9.32) |
 | Warp | Reset (v1.9.34) / Sync / Triplet (v1.9.45) |
 | Saturator | Chara (v1.9.32) |
-| 3Band EQ | FreqHi / FreqMid / FreqLow (v1.9.32) |
+| 3Band EQ | FreqLow / FreqMid / FreqHi (v1.9.32。並びは v1.11.0 で逆にした) |
 | NoiseGenerator | Shape / Delay Send (v1.9.33) |
 | DubSiren | OSC Shape / LFO Shape / Low Cut (v1.9.41) |
 | Sampler | Sample / Mode / Seq Trig Dly |
@@ -2082,11 +2235,12 @@ wet は立ったので、3 秒以内に ON にすると聞こえた。Tape Stop 
 | Common Param Edit | 単一値であること、FX Focus の説明 | 15 |
 | Patch Mode (停止中) | パッチ操作、シーケンサーの打ち込み | 22 |
 | Patch Mode (再生中) | 3 モード (Rec off / Step Rec / Punch-In Rec) ごとの操作 | 24 |
+| System Settings (v1.10.0) | ジョグでの操作、File (Patch Bank)、名前の入力、Audio / MIDI / Sequencer の各項目 | 18 |
 
 各表は「その画面でできる操作」+ **「他の画面への行き方」** で締める。
 1 行は 21 文字まで (128px / 6px)。全表がこの幅に収まっていることを確認済み。
 
-画像は **画面 × 言語 で 12 枚**。`help_<画面>_<en|ja>.png` (128px 幅の縦長 2 値 PNG、黒背景・白文字) を
+画像は **画面 × 言語 で 14 枚** (v1.10.0 で System Settings を追加)。`help_<画面>_<en|ja>.png` (128px 幅の縦長 2 値 PNG、黒背景・白文字) を
 モジュールフォルダの **`img/`** へ置き (`ui.js` の `HELP_DIR`)、**高さを `ui.js` の `HELP_IMG` に書く**
 (画像から高さを取れないため。差し替えたら必ず更新すること。v1.9.49 時点で `main` 1624/1540、`fxsel` 520/532、
 `morph` 748/712、`common` 1708/1612、`patch` 2008/2020、`playing` 1468/1480 の順に en/ja)。
@@ -2546,14 +2700,15 @@ FX (`move_audio_fx_init_v2` / `process_block`)** として実装している。
   (`schwung_shim.c` の `overtake_fx_eoc`)。Link Audio のルーティングは不要
 - 参考実装: charlesvestal/schwung-performance-fx
 
-#### 外部入力 (Line In) — System Settings の Line In (既定 Off、v1.9.31)
+#### 外部入力 (Line In) — System Settings の Line In (v1.9.31。既定は v1.11.0 から On、それまでは Off)
 
-**外部入力は Move の Sampling 画面でモニターを On にする**のが基本。そうすると外部入力は Move 本体の音として
-最終ミックスに入り、end_of_chain FX (本モジュール) に渡ってくるので、そのまま FX がかかる。
-モニターを使わない場合のために、**System Settings K2 (v1.9.42 までは K5) の Line In を On にすると、モジュールが入力メールボックスを
+外部入力を取り込む道は 2 つある。**両方を同時に使うと同じ音が二重に入る (約 +5dB) ので、どちらか一方にする**。
+(1) Move の Sampling 画面でモニターを On にする: 外部入力は Move 本体の音として
+最終ミックスに入り、end_of_chain FX (本モジュール) に渡ってくるので、そのまま FX がかかる。このときは Line In を Off にする。
+(2) **System Settings K2 (v1.9.42 までは K5) の Line In を On にすると、モジュールが入力メールボックスを
 自前で読んで原音に足す** (v1.9.28 で削除し、v1.9.31 でユーザー指示により設定として戻した)。
 
-- 合流の条件: `line_in_user` (System Settings、settings.txt の `line_in`、既定 0) **かつ** `line_in_ok`
+- 合流の条件: `line_in_user` (System Settings、settings.txt の `line_in`、既定 1。v1.10.0 までは 0) **かつ** `line_in_ok`
   (ui.js が `host_line_in_connected()` を 1 秒ごとに読んで set_param `line_in_ok` で送る)。
   ケーブル未接続時の `audio_in` は内蔵マイクなので、On でも足さない (スピーカーとのフィードバック防止)
 - 足す位置は Auto BPM の解析より前 (Line In の音でもテンポを検出できる) で、ゲインは 1.0 固定

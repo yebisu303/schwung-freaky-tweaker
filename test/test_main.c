@@ -28,6 +28,8 @@ extern plugin_api_v2_t *move_plugin_init_v2(const host_api_v1_t *host);
 #include "../dsp/clock.h"
 #include "../dsp/seq.h"
 #include "../dsp/patches.h"
+#include "../dsp/bank.h"
+void fxm_bank_set_flat_test(int on);
 #include "../dsp/autobpm.h"
 #include "../dsp/leds.h"
 #include "../dsp/palette_rgb.h"
@@ -178,6 +180,43 @@ static void to_edit_mode(void) {
     }
 }
 
+/* ---- System Settings をジョグで操作する (v1.10.0 Phase 2: 2 階層、ノブでの操作は廃止) ----
+ * v1.9.51 までのテストは「K1〜K6 を回す」で書かれていたので、同じ 6 項目を旧ノブ番号 (0..5) で指して操作する:
+ *   0 Seq Mode / 1 Line In / 2 MIDI Clock Out / 3 MIDI Clock Delay / 4 Punch-In Quantize / 5 Automation Slew
+ * どれも System Settings を開いた状態で呼ぶ。終わると最上段に戻っている */
+static void sys_state(int *lv, int *cat, int *cur, int *edit) {
+    static char s[16384];
+    API->get_param(inst, "status", s, sizeof s);
+    const char *p = strstr(s, "\"sys\":[");
+    int a = 0, b = 0, c = 0, d = 0;
+    if (p) sscanf(p + 7, "%d,%d,%d,%d", &a, &b, &c, &d);
+    if (lv) *lv = a; if (cat) *cat = b; if (cur) *cur = c; if (edit) *edit = d;
+}
+static void sys_jog(int n) { for (int i = 0; i < abs(n); i++) midi3(0xB0, 14, n > 0 ? 1 : 127, 0); }
+static void sys_click(void) { API->set_param(inst, "jog_click_cc", "3"); midi3(0xB0, 3, 127, 0); midi3(0xB0, 3, 0, 0); }
+static void sys_back(void) { midi3(0xB0, 51, 127, 0); midi3(0xB0, 51, 0, 0); }
+static void sys_top(void) { int lv, ed; sys_state(&lv, 0, 0, &ed); if (ed) sys_click();
+    /* 最上段に着くまで Back (Audio > Noise Gate のページは階層 1 のまま 1 段深いので、段数ではなく状態で見る。v1.11.0) */
+    for (int i = 0; i < 4; i++) { sys_state(&lv, 0, 0, 0); if (lv <= 0) break; sys_back(); } }
+static const int SYS_OLD[6][2] = { { 3, 0 }, { 1, 0 }, { 2, 0 }, { 2, 1 }, { 3, 1 }, { 3, 2 } };   /* [カテゴリ, 項目] */
+static void sys_goto(int k) { sys_top(); sys_jog(-8); sys_jog(SYS_OLD[k][0]); sys_click(); sys_jog(-8); sys_jog(SYS_OLD[k][1]); }
+/* 項目 k を n ノッチ回す (押し込みで編集に入り、回して、押し込みで確定) */
+static void sys_turn(int k, int n) { sys_goto(k); sys_click(); sys_jog(n); sys_click(); sys_top(); }
+/* Delete + ジョグ押し込み = 既定値へ */
+static void sys_reset(int k) { sys_goto(k); midi3(0xB0, 119, 127, 0); sys_click(); midi3(0xB0, 119, 0, 0); sys_top(); }
+/* 項目 k の表示値 */
+static const char *sys_value(int k) {
+    static char s[16384], out[32];
+    sys_goto(k);
+    API->get_param(inst, "status", s, sizeof s);
+    out[0] = 0;
+    const char *p = strstr(s, "\"pvals\":[");
+    if (p) { p += 9; for (int i = 0; i < SYS_OLD[k][1] && p; i++) { p = strchr(p + 1, ','); if (p) p++; }
+             if (p && *p == '"') { const char *e = strchr(p + 1, '"'); if (e && e - p - 1 < 31) { memcpy(out, p + 1, (size_t)(e - p - 1)); out[e - p - 1] = 0; } } }
+    sys_top();
+    return out;
+}
+
 static void trk_longpress(int row) {
     midi3(0xB0, trk(row), 127, 0);
     run_blocks(400, 0);          /* 400 * 128 / 44100 ≒ 1.16s */
@@ -191,6 +230,9 @@ static int tests = 0, fails = 0;
 #define NEAR(a, b, eps) (fabsf((a) - (b)) < (eps))
 
 int main(void) {
+    /* v1.10.0: ここから下の (v1.9.51 までの) テストは <module_dir>/patches/NN.txt を直接読み書きするので、
+     * <module_dir> そのものを 1 つのバンクとして開く形で動かす。バンクの解決は末尾の「v1.10.0 Phase 1」で試す */
+    fxm_bank_set_flat_test(1);
     /* ---------- unit: mapping ---------- */
     fxm_row_t row; memset(&row, 0, sizeof(row));
     row.start_pos = 1; row.end_pos = 5;          /* 1/7 .. 5/7 (左端0% 右端100%) */
@@ -1052,7 +1094,7 @@ int main(void) {
         int16_t *mail = (int16_t *)(g_mailbox + HOST.audio_in_offset);
         API->set_param(inst, "patch", "30"); run_blocks(20, 0);
 
-        /* v1.9.31: System Settings の Line In (既定 Off) が Off なら、ケーブルを検出していても混ぜない。
+        /* v1.11.0: System Settings の Line In は既定 On。ケーブルを検出していれば混ぜる (v1.9.31〜v1.10.0 は既定 Off)。
          * (v1.9.28〜30 は合流そのものを削除していた。詳しい確認は末尾の v1.9.31 のブロック) */
         for (int i = 0; i < 128; i++) { mail[2*i] = 9000; mail[2*i+1] = 9000; }
         API->set_param(inst, "line_in_ok", "1");
@@ -1060,7 +1102,12 @@ int main(void) {
         API->process_block(inst, buf, 128);
         int e_mail = 0;
         for (int i = 0; i < 128; i++) e_mail += abs((int)buf[2*i]);
-        CHECK(e_mail == 0, "line in: with System Settings 'Line In' at its default (Off) the input mailbox is not mixed in, even with a cable");
+        CHECK(e_mail > 0, "line in: with System Settings 'Line In' at its default (On since v1.11.0) the input mailbox is mixed in when a cable is detected");
+        API->set_param(inst, "line_in_ok", "0");
+        for (int i = 0; i < 128; i++) { buf[2*i] = 0; buf[2*i+1] = 0; }
+        API->process_block(inst, buf, 128);
+        e_mail = 0; for (int i = 0; i < 128; i++) e_mail += abs((int)buf[2*i]);
+        CHECK(e_mail == 0, "line in: at the default nothing is mixed in while no cable is detected (internal mic)");
         API->set_param(inst, "line_in_ok", "0");
         memset(mail, 0, 128 * 2 * sizeof(int16_t));
     }
@@ -3470,28 +3517,31 @@ int main(void) {
         CHECK(strstr(b, "\"seq\":1") != 0 && strstr(b, "\"sys_menu\":0") != 0,
               "sysmenu: Shift+STEP2 selects pattern 2 again");
         midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
-        API->get_param(inst, "status", b, sizeof(b));
-        CHECK(strstr(b, "\"Standard\"") != 0 && strstr(b, "\"Off\"") != 0,
+        CHECK(!strcmp(sys_value(0), "Standard") && !strcmp(sys_value(4), "Off"),
               "sysmenu: defaults are Standard / Off");
+        sys_goto(4);
+        API->get_param(inst, "status", b, sizeof(b));
         CHECK(strstr(b, "\"Punch-In Quantize\"") != 0, "sysmenu: the setting is named Punch-In Quantize (v1.9.43)");
-        /* K1 右 = Direct Jump、K5 右 = クォンタイズを 1 段ずつ上げる (v1.9.43: K2 → K5) */
-        midi3(0xB0, 71, 1, 0); midi3(0xB0, 75, 1, 0);
+        /* Seq Mode を右 = Direct Jump、Punch-In Quantize を右 = クォンタイズを 1 段ずつ上げる (v1.10.0: ジョグで) */
+        sys_turn(0, 1); sys_turn(4, 1);
         API->get_param(inst, "status", b, sizeof(b));
         CHECK(strstr(b, "\"seq_direct\":1") != 0 && strstr(b, "\"punch_q\":1") != 0,
-              "sysmenu: K1 / K5 switch the two settings");
+              "sysmenu: the jog switches the two settings (Seq Mode / Punch-In Quantize)");
         /* Off / 1/16 / 1/8 / 1/4 / 1/2 / 1bar の 6 段階 */
         {
             const char *want[5] = { "\"1/8\"", "\"1/4\"", "\"1/2\"", "\"1bar\"", "\"1bar\"" };
+            sys_goto(4); sys_click();                 /* Punch-In Quantize の値を編集 */
             for (int i = 0; i < 5; i++) {
-                midi3(0xB0, 75, 1, 0);
+                sys_jog(1);
                 API->get_param(inst, "status", b, sizeof(b));
                 CHECK(strstr(b, want[i]) != 0, "sysmenu: the quantize steps through its six values");
             }
             /* 左へ回すと戻り、Off で止まる */
-            for (int i = 0; i < 10; i++) midi3(0xB0, 75, 127, 0);
+            sys_jog(-10);
             API->get_param(inst, "status", b, sizeof(b));
             CHECK(strstr(b, "\"punch_q\":0") != 0, "sysmenu: it stops at Off");
-            midi3(0xB0, 75, 1, 0);   /* 1/16 に戻して以降のテストへ */
+            sys_jog(1);   /* 1/16 に戻して以降のテストへ */
+            sys_click(); sys_top();
         }
         /* 他のボタンで閉じる */
         midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
@@ -3632,7 +3682,7 @@ int main(void) {
             #undef Q_ON
             /* 以降のテストに影響しないよう Off へ戻す */
             midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
-            for (int i = 0; i < 8; i++) midi3(0xB0, 75, 127, 0);
+            sys_turn(4, -8);
             midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
             run_blocks(50, 0);
         }
@@ -3641,9 +3691,9 @@ int main(void) {
         {
             /* Direct Jump + 1/8 にしてから作り直す */
             midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
-            for (int i = 0; i < 8; i++) midi3(0xB0, 75, 127, 0);   /* Off へ */
-            midi3(0xB0, 75, 1, 0); midi3(0xB0, 75, 1, 0);          /* 1/8 */
-            midi3(0xB0, 71, 1, 0);                                  /* Direct Jump */
+            sys_turn(4, -8);                                        /* Off へ */
+            sys_turn(4, 2);                                         /* 1/8 */
+            sys_turn(0, 1);                                         /* Direct Jump */
             midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
             API->get_param(inst, "status", b, sizeof(b));
             CHECK(strstr(b, "\"seq_direct\":1") != 0 && strstr(b, "\"punch_q\":2") != 0,
@@ -3662,7 +3712,7 @@ int main(void) {
         midi3(0xB0, 85, 127, 0); run_blocks(5, 0);
         midi3(0xB0, 50, 127, 0); midi3(0xB0, 50, 0, 0);
         midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
-        midi3(0xB0, 71, 127, 0); for (int i = 0; i < 8; i++) midi3(0xB0, 75, 127, 0);   /* K5 = Punch-In Quantize (v1.9.43) */
+        sys_turn(0, -1); sys_turn(4, -8);   /* Seq Mode = Standard、Punch-In Quantize = Off (v1.10.0: ジョグで) */
         midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
     }
 
@@ -3927,7 +3977,8 @@ int main(void) {
             midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
             midi3(0x90, 0, 100, 0);                    /* K1 にタッチ */
             API->get_param(inst, "status", b, sizeof(b));
-            CHECK(strstr(b, "\"touch\":{\"knob\":1") != 0, "cursor: touching K1 on System Settings shows a cursor");
+            CHECK(strstr(b, "\"sys_menu\":1") != 0 && strstr(b, "\"touch\":{\"knob\":1") == 0,
+                  "cursor: touching K1 on System Settings shows no knob cursor any more (v1.10.0: the jog moves the cursor)");
             midi3(0x80, 0, 0, 0);
             midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
         }
@@ -6134,7 +6185,7 @@ int main(void) {
         API->get_param(inst, "status", b, sizeof(b));
         if (!strstr(b, "\"punch_q\":0")) {
             midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
-            for (int i = 0; i < 8; i++) midi3(0xB0, 75, 127, 0);   /* K5 = Punch-In Quantize */
+            sys_turn(4, -8);   /* Punch-In Quantize = Off (v1.10.0: ジョグで) */
             midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
         }
         midi3(0x90, pad(1, 3), 100, 0); run_blocks(3, 0);
@@ -7988,22 +8039,19 @@ int main(void) {
         /* 閉じる (開始パッドをもう一度) */
         midi3(0x90, pad(1, 0), 100, 0); midi3(0x80, pad(1, 0), 0, 0);
 
-        /* System Settings: K5 (Punch-In Quantize、v1.9.43 で K2 → K5) に触れて + / − */
+        /* System Settings: ノブに触れての + / − は廃止 (v1.10.0 Phase 2)。値は変わらず、ほかのボタンと同じく閉じるだけ */
         midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
         API->get_param(inst, "status", b, sizeof(b));
         const char *pq = strstr(b, "\"punch_q\":");
         int q0 = pq ? atoi(pq + 10) : -1;
         midi3(0x90, 4, 127, 0);
         midi3(0xB0, 55, 127, 0); midi3(0xB0, 55, 0, 0);
-        API->get_param(inst, "status", b, sizeof(b));
-        pq = strstr(b, "\"punch_q\":");
-        CHECK(strstr(b, "\"sys_menu\":1") != 0 && pq && atoi(pq + 10) == (q0 < 5 ? q0 + 1 : 5),
-              "v199: System Settings: touch K5 + press + = one step up, the menu stays open");
-        midi3(0xB0, 54, 127, 0); midi3(0xB0, 54, 0, 0);
-        API->get_param(inst, "status", b, sizeof(b));
-        pq = strstr(b, "\"punch_q\":");
-        CHECK(pq && atoi(pq + 10) == q0, "v199: and - steps back");
         midi3(0x80, 4, 0, 0);
+        API->get_param(inst, "status", b, sizeof(b));
+        pq = strstr(b, "\"punch_q\":");
+        CHECK(strstr(b, "\"sys_menu\":0") != 0 && pq && atoi(pq + 10) == q0,
+              "v199: System Settings: touching a knob and pressing + no longer changes a value; it just closes the menu (v1.10.0)");
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
         midi3(0xB0, 54, 127, 0); midi3(0xB0, 54, 0, 0);          /* ノブに触れていない Down = いつも通り閉じる */
         API->get_param(inst, "status", b, sizeof(b));
         CHECK(strstr(b, "\"sys_menu\":0") != 0, "v199: without a knob touch, Down still closes System Settings");
@@ -8494,7 +8542,8 @@ int main(void) {
         double got_io[2], got_li[2];
         for (int src = 0; src < 2; src++) for (int w = 0; w < 2; w++) {   /* src 1 = Line In (v1.9.31: System Settings の Line In = On のとき) */
             if (system("rm -rf ./v1919 && mkdir -p ./v1919") != 0) { }
-            if (src) { FILE *wf = fopen("./v1919/settings.txt", "w"); if (wf) { fprintf(wf, "line_in 1\n"); fclose(wf); } }
+            /* v1.11.0: 既定が auto になったので、「長押しで auto にする」この手順のために int から始める */
+            { FILE *wf = fopen("./v1919/settings.txt", "w"); if (wf) { fprintf(wf, src ? "line_in 1\nbpm_auto 0\n" : "bpm_auto 0\n"); fclose(wf); } }
             inst = API->create_instance("./v1919", "{}");
             API->set_param(inst, "line_in_ok", src ? "1" : "0");
             API->set_param(inst, "jog_click_cc", "3");
@@ -8814,15 +8863,16 @@ int main(void) {
             API->get_param(inst, "status", b, sizeof(b));
             CHECK(g_clock_start == 1 && g_clock_stop == 1 && strstr(b, "\"seq_run\":0") != 0,
                   "clockdly: Play again during the pre-roll cancels it (Start, then Stop; the sequence never runs)");
-            /* System Settings: K4 (v1.9.43 で K3 → K4) に触れて + で 1ms、表示 */
+            /* System Settings: MIDI > MIDI Clock Delay を 1 ノッチ = 1ms、表示 (v1.10.0: ジョグで) */
             midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
-            midi3(0x90, 3, 127, 0); midi3(0xB0, 55, 127, 0); midi3(0xB0, 55, 0, 0); midi3(0x80, 3, 0, 0);
+            sys_goto(3); sys_click(); sys_jog(1);
             API->get_param(inst, "status", b, sizeof(b));
             CHECK(strstr(b, "\"MIDI Clock Delay\"") != 0 && strstr(b, "\"-99ms\"") != 0,
-                  "clockdly: System Settings shows MIDI Clock Delay on K4; touch + press + = 1ms");
-            for (int i = 0; i < 300; i++) midi3(0xB0, 74, 1, 0);
+                  "clockdly: System Settings shows MIDI Clock Delay under MIDI; one jog notch = 1ms");
+            sys_jog(300);
             API->get_param(inst, "status", b, sizeof(b));
-            CHECK(strstr(b, "\"+100ms\"") != 0, "clockdly: the knob stops at +100ms");
+            CHECK(strstr(b, "\"+100ms\"") != 0, "clockdly: the value stops at +100ms");
+            sys_click(); sys_top();
             midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
             API->destroy_instance(inst); inst = 0;
             FILE *rf = fopen("./v1923/settings.txt", "r"); char all[256] = ""; size_t nr = rf ? fread(all, 1, 255, rf) : 0; all[nr] = 0; if (rf) fclose(rf);
@@ -9155,9 +9205,10 @@ int main(void) {
             API->set_param(inst, "clock_out", "1"); API->set_param(inst, "seq_follow_host", "1");
             HOST_BLOCKS(20);
             midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+            sys_goto(2);
             API->get_param(inst, "status", b, sizeof(b));
             int shown_on = strstr(b, "\"MIDI Clock Out\"") != 0 && strstr(b, "\"On\",\"+0ms\"") != 0;
-            midi3(0xB0, 73, 127, 0);                                  /* K3 (v1.9.43 で K4 → K3) を左へ = Off */
+            sys_click(); sys_jog(-1); sys_click();                    /* MIDI Clock Out を左へ = Off */
             API->get_param(inst, "status", b, sizeof(b));
             int shown_off = strstr(b, "\"Off\",\"+0ms\"") != 0;
             midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
@@ -9167,9 +9218,9 @@ int main(void) {
             int follow_kept = strstr(b, "\"clock_out\":0") != 0;
             API->destroy_instance(inst); inst = 0;
             FILE *rf = fopen("./v1927/settings.txt", "r"); char all[256] = ""; size_t nr = rf ? fread(all, 1, 255, rf) : 0; all[nr] = 0; if (rf) fclose(rf);
-            printf("      clockout: System Settings K3 %s -> %s, F8 while Off: %d\n", shown_on ? "On" : "?", shown_off ? "Off" : "?", t_off);
+            printf("      clockout: System Settings MIDI Clock Out %s -> %s, F8 while Off: %d\n", shown_on ? "On" : "?", shown_off ? "Off" : "?", t_off);
             CHECK(shown_on && shown_off && t_off == 0 && follow_kept && strstr(all, "clock_out 0\n") != 0,
-                  "clockout: System Settings K3 'MIDI Clock Out' On / Off; Off sends nothing and is saved");
+                  "clockout: System Settings 'MIDI Clock Out' On / Off; Off sends nothing and is saved");
         }
         /* 走行中に Move 側が output になった (1 秒以内に気づく) → Stop を送って止める */
         {
@@ -9268,26 +9319,30 @@ int main(void) {
             API->set_param(inst, "move_settings_path", "./v1928s/none.json");
             HOST_BLOCKS(20);
             midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
-            /* 値を全部動かす (v1.9.43 の並び): K1 Seq Mode / K2 Line In / K3 Clock Out / K4 Clock Delay / K5 Punch-In Quantize / K6 Automation Slew */
-            midi3(0xB0, 71, 1, 0); midi3(0xB0, 72, 1, 0); midi3(0xB0, 73, 127, 0);
-            for (int i = 0; i < 30; i++) midi3(0xB0, 74, 1, 0);
-            midi3(0xB0, 75, 1, 0);
-            for (int i = 0; i < 30; i++) midi3(0xB0, 76, 1, 0);
-            API->get_param(inst, "status", b, sizeof(b));
-            int moved = strstr(b, "\"pvals\":[\"DirectJump\",\"On\",\"Off\",\"+") != 0 && strstr(b, "ms\",\"1/16\",\"") != 0 && !strstr(b, "\"1/16\",\"0%\"");
-            { const char *pv = strstr(b, "\"pvals\""); printf("      sysmenu moved: %.90s\n", pv ? pv : "?"); }
+            /* 値を全部動かす: Seq Mode / Line In / Clock Out / Clock Delay / Punch-In Quantize / Automation Slew (v1.10.0: ジョグで) */
+            sys_turn(0, 1); sys_turn(1, -1); sys_turn(2, -1); sys_turn(3, 30);   /* Line In は既定 On なので左へ (v1.11.0) */ sys_turn(4, 1); sys_turn(5, 30);
+            char mv[6][32]; for (int k = 0; k < 6; k++) snprintf(mv[k], sizeof mv[k], "%s", sys_value(k));
+            int moved = !strcmp(mv[0], "DirectJump") && !strcmp(mv[1], "Off") && !strcmp(mv[2], "Off") && mv[3][0] == '+' && strcmp(mv[3], "+0ms") &&
+                        !strcmp(mv[4], "1/16") && strcmp(mv[5], "0%");
+            printf("      sysmenu moved: %s / %s / %s / %s / %s / %s\n", mv[0], mv[1], mv[2], mv[3], mv[4], mv[5]);
             /* Delete 単独では閉じない */
             midi3(0xB0, 119, 127, 0);
             API->get_param(inst, "status", b, sizeof(b));
             int still_open = strstr(b, "\"sys_menu\":1") != 0;
-            /* Delete + ノブタッチ で 1 つずつ初期値へ */
+            midi3(0xB0, 119, 0, 0);
+            /* Delete + ノブタッチ はもう効かない (v1.10.0)。Delete + ジョグ押し込み で 1 つずつ初期値へ */
+            midi3(0xB0, 119, 127, 0);
             for (int k = 0; k < 6; k++) { midi3(0x90, k, 127, 0); midi3(0x80, k, 0, 0); }
             midi3(0xB0, 119, 0, 0);
+            int touch_noop = 1; for (int k = 0; k < 6; k++) if (strcmp(mv[k], sys_value(k))) touch_noop = 0;
+            for (int k = 0; k < 6; k++) sys_reset(k);
+            const char *dflt[6] = { "Standard", "On", "On", "+0ms", "Off", "0%" };   /* Line In の既定は v1.11.0 から On */
+            int reset_ok = 1; for (int k = 0; k < 6; k++) if (strcmp(dflt[k], sys_value(k))) reset_ok = 0;
             API->get_param(inst, "status", b, sizeof(b));
-            int reset_ok = strstr(b, "\"pvals\":[\"Standard\",\"Off\",\"On\",\"+0ms\",\"Off\",\"0%\"]") != 0;
-            printf("      sysmenu delete: moved %d, still open after Delete %d, reset %d\n", moved, still_open, reset_ok);
+            int open_after = strstr(b, "\"sys_menu\":1") != 0;
+            printf("      sysmenu delete: moved %d, still open after Delete %d, Delete + knob touch does nothing %d, Delete + jog press resets %d\n", moved, still_open, touch_noop, reset_ok);
             CHECK(moved && still_open, "sysmenu: Delete alone no longer closes System Settings (v1.9.28)");
-            CHECK(reset_ok, "sysmenu: Delete + knob touch puts each item back to its default");
+            CHECK(touch_noop && reset_ok && open_after, "sysmenu: Delete + jog press puts each item back to its default (Delete + knob touch no longer does; v1.10.0)");
             /* 閉じる操作は従来どおり (Delete 以外のボタン) */
             midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
             API->get_param(inst, "status", b, sizeof(b));
@@ -9537,18 +9592,25 @@ int main(void) {
         API->set_param(inst, "move_settings_path", "./v1931/none.json");
         API->set_param(inst, "clock_out", "1"); API->set_param(inst, "seq_follow_host", "1");
         HOST_BLOCKS(20);
-        /* 既定 Off: ケーブルありでも混ざらない */
+        /* 既定 On (v1.11.0〜): ケーブルありなら混ざる */
         API->set_param(inst, "line_in_ok", "1");
         double g_def = run_li(40);
         API->get_param(inst, "status", b, sizeof(b));
-        int st_def = strstr(b, "\"line_in\":0") != 0;
+        int st_def = strstr(b, "\"line_in\":1") != 0;
         /* System Settings を開いて K2 (v1.9.43 で K5 → K2) を右へ = On */
         midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+        sys_goto(1);
         API->get_param(inst, "status", b, sizeof(b));
-        int shown_off = strstr(b, "\"Line In\"") != 0 && strstr(b, "\"pvals\":[\"Standard\",\"Off\",\"On\"") != 0;
-        midi3(0xB0, 72, 1, 0);
-        API->get_param(inst, "status", b, sizeof(b));
-        int shown_on = strstr(b, "\"pvals\":[\"Standard\",\"On\",\"On\"") != 0;
+        int shown_def_on = strstr(b, "\"Line In\"") != 0 && strstr(b, "\"pvals\":[\"On\",") != 0;
+        /* 左 = Off: 混ざらない、保存される */
+        sys_turn(1, -1);
+        int shown_off = !strcmp(sys_value(1), "Off");
+        double g_off = run_li(40);
+        FILE *rf = fopen("./v1931/settings.txt", "r"); char all[256] = ""; size_t nr = rf ? fread(all, 1, 255, rf) : 0; all[nr] = 0; if (rf) fclose(rf);
+        int saved_off = strstr(all, "line_in 0\n") != 0;
+        /* 右 = On */
+        sys_turn(1, 1);
+        int shown_on = !strcmp(sys_value(1), "On");
         double g_on = run_li(40);
         API->get_param(inst, "status", b, sizeof(b));
         int st_on = strstr(b, "\"line_in\":1") != 0;
@@ -9557,17 +9619,19 @@ int main(void) {
         double g_nocable = run_li(40);
         API->set_param(inst, "line_in_ok", "1");
         /* 保存されている */
-        FILE *rf = fopen("./v1931/settings.txt", "r"); char all[256] = ""; size_t nr = rf ? fread(all, 1, 255, rf) : 0; all[nr] = 0; if (rf) fclose(rf);
+        rf = fopen("./v1931/settings.txt", "r"); nr = rf ? fread(all, 1, 255, rf) : 0; all[nr] = 0; if (rf) fclose(rf);
         int saved_on = strstr(all, "line_in 1\n") != 0;
-        /* Delete + K2 タッチ で Off に戻る */
-        midi3(0xB0, 119, 127, 0); midi3(0x90, 1, 127, 0); midi3(0x80, 1, 0, 0); midi3(0xB0, 119, 0, 0);
+        /* Off にしてから Delete + ジョグ押し込み で既定の On に戻る (v1.11.0。v1.10.0 までは Off に戻った) */
+        sys_turn(1, -1);
+        sys_reset(1);
+        int reset_on = !strcmp(sys_value(1), "On");
         API->get_param(inst, "status", b, sizeof(b));
-        int reset_off = strstr(b, "\"pvals\":[\"Standard\",\"Off\",\"On\"") != 0 && strstr(b, "\"sys_menu\":1") != 0;
+        reset_on = reset_on && strstr(b, "\"sys_menu\":1") != 0;
         double g_reset = run_li(40);
         rf = fopen("./v1931/settings.txt", "r"); nr = rf ? fread(all, 1, 255, rf) : 0; all[nr] = 0; if (rf) fclose(rf);
-        int saved_off = strstr(all, "line_in 0\n") != 0;
-        /* もう一度 K2 を右 = On にしてから作り直すと、保存した On が読み込まれる */
-        midi3(0xB0, 72, 1, 0);
+        reset_on = reset_on && strstr(all, "line_in 1\n") != 0;
+        /* Line In を左 = Off にしてから作り直すと、保存した Off が読み込まれる (既定の On に戻らない) */
+        sys_turn(1, -1);
         API->destroy_instance(inst); inst = 0;
         inst = API->create_instance("./v1931", "{}");
         API->set_param(inst, "move_settings_path", "./v1931/none.json");
@@ -9581,18 +9645,98 @@ int main(void) {
         inst = API->create_instance("./v1931", "{}");
         API->set_param(inst, "move_settings_path", "./v1931/none.json");
         midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
-        API->get_param(inst, "status", b, sizeof(b));
-        int co_kept = strstr(b, "\"pvals\":[\"Standard\",\"Off\",\"Off\",\"+0ms\"") != 0;
+        int co_kept = !strcmp(sys_value(2), "Off");
         API->destroy_instance(inst); inst = 0;
         memset(g_mailbox, 0, sizeof g_mailbox);
-        printf("      line in (-12 dBFS sine in the input mailbox, Move silent): default %s dB, K2 On %+.2f dB, On without cable %s dB, after Delete+K2 %s dB, after reload with On saved %+.2f dB\n",
-               g_def < -900 ? "silent" : "?", g_on, g_nocable < -900 ? "silent" : "?", g_reset < -900 ? "silent" : "?", g_reload);
-        CHECK(g_def < -900 && st_def, "linein: System Settings 'Line In' defaults to Off, so nothing from the input is mixed in (v1.9.31)");
-        CHECK(shown_off && shown_on && fabs(g_on) < 0.05 && st_on, "linein: K2 'Line In' On mixes the input at unity gain (v1.9.31; K5 -> K2 in v1.9.43)");
+        printf("      line in (-12 dBFS sine in the input mailbox, Move silent): default (On) %+.2f dB, Off %s dB, On again %+.2f dB, On without cable %s dB, after Delete + jog press %+.2f dB, after reload with Off saved %s dB\n",
+               g_def, g_off < -900 ? "silent" : "?", g_on, g_nocable < -900 ? "silent" : "?", g_reset, g_reload < -900 ? "silent" : "?");
+        CHECK(fabs(g_def) < 0.05 && st_def && shown_def_on, "linein: System Settings 'Line In' defaults to On, so the input is mixed in at unity gain (v1.11.0; was Off in v1.9.31-v1.10.0)");
+        CHECK(shown_off && g_off < -900, "linein: 'Line In' Off mixes nothing from the input");
+        CHECK(shown_on && fabs(g_on) < 0.05 && st_on, "linein: 'Line In' On mixes the input at unity gain (v1.9.31; under Audio since v1.10.0)");
         CHECK(g_nocable < -900, "linein: even when On, nothing is mixed while no cable is detected (internal mic)");
-        CHECK(saved_on && saved_off && reset_off && g_reset < -900, "linein: the setting is saved, and Delete + K2 touch puts it back to Off");
-        CHECK(fabs(g_reload) < 0.05, "linein: a saved On is read back after restarting the module");
+        CHECK(saved_on && saved_off && reset_on && fabs(g_reset) < 0.05, "linein: the setting is saved, and Delete + jog press puts it back to the default On");
+        CHECK(g_reload < -900, "linein: a saved Off is read back after restarting the module (it does not return to the default On)");
         CHECK(co_kept, "sysmenu: MIDI Clock Out saved as Off stays Off after restarting the module (was reset to On in v1.9.27-30)");
+    }
+    /* ======================= v1.11.0: System Settings > Audio > Noise Gate (Line In だけにかけるゲート) ======================= */
+    {
+        static char b[4096];
+        #define NGST() API->get_param(inst, "status", b, sizeof b)
+        int16_t *mail = (int16_t *)(g_mailbox + HOST.audio_in_offset);
+        /* Line In (メールボックス) と Move 側 (io) にそれぞれ dBFS を指定してサインを入れ、出力 / 入力 (dB) を返す。-999 = 入れない */
+        double run_ng(double li_db, double mv_db, int nb) {
+            double si = 0, so = 0; static long t = 0;
+            double la = li_db > -900 ? 32767 * pow(10, li_db / 20) : 0, ma = mv_db > -900 ? 32767 * pow(10, mv_db / 20) : 0;
+            for (int blk = 0; blk < nb; blk++) {
+                int16_t io[256];
+                for (int i = 0; i < 128; i++, t++) {
+                    double ph = 2 * M_PI * 220 * t / 44100.0;
+                    mail[2*i] = mail[2*i+1] = (int16_t)lrint(la * sin(ph)); io[2*i] = io[2*i+1] = (int16_t)lrint(ma * sin(ph));
+                }
+                double tmp = 0; for (int i = 0; i < 128; i++) { double x = (double)mail[2*i] + io[2*i]; tmp += x * x; }
+                API->process_block(inst, io, 128);
+                if (blk >= nb / 2) { si += tmp; for (int i = 0; i < 128; i++) so += (double)io[2*i] * io[2*i]; }
+            }
+            return so > 0 ? 10 * log10(so / si) : -999;
+        }
+        if (system("rm -rf ./v1111ng && mkdir -p ./v1111ng/patches") != 0) { }
+        g_hbeat = -1.0;
+        inst = API->create_instance("./v1111ng", "{}");
+        API->set_param(inst, "move_settings_path", "./v1111ng/none.json");
+        API->set_param(inst, "line_in_ok", "1");
+        HOST_BLOCKS(20);
+        /* 既定 Off: -50 dBFS の小さい Line In もそのまま通る */
+        double off_q = run_ng(-50, -999, 400);
+        /* 画面: Audio の一覧に Line In / Noise Gate (値は Off)。押し込むと 4 項目のページ */
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+        sys_top(); sys_jog(-8); sys_jog(1); sys_click(); sys_jog(-8); sys_jog(1);
+        NGST(); int list_ok = strstr(b, "\"pnames\":[\"Line In\",\"Line-In Gate\"]") && strstr(b, "\"pvals\":[\"On\",\"Off\"]") && strstr(b, "\"sys\":[1,1,1,0,0]");
+        sys_click();
+        NGST(); int page_ok = strstr(b, "\"pnames\":[\"Threshold\",\"Attack\",\"Hold\",\"Release\"]") && strstr(b, "\"pvals\":[\"Off\",\"0.2ms\",\"100ms\",\"16ms\"]") && strstr(b, "\"sys\":[1,1,0,0,1]");
+        { const char *q = strstr(b, "\"pvals\":"); printf("      noise gate page (defaults): %.44s\n", q ? q : "?"); }
+        /* Threshold を編集: 右へ 1 ノッチで Off を抜けて dB 表示、左へ回し切ると Off */
+        sys_click(); NGST(); int edit_on = strstr(b, "\"sys\":[1,1,0,1,1]") != 0;
+        sys_jog(1); NGST(); int thr_db = strstr(b, "\"pvals\":[\"-") != 0 && strstr(b, "dB\",\"0.2ms\"") != 0;
+        { const char *q = strstr(b, "\"pvals\":"); printf("      noise gate Threshold after 1 notch right: %.24s\n", q ? q : "?"); }
+        sys_jog(-60); NGST(); int thr_off = strstr(b, "\"pvals\":[\"Off\"") != 0;
+        sys_jog(60); NGST(); int thr_max = strstr(b, "\"pvals\":[\"0.0dB\"") != 0;
+        sys_click();
+        /* Hold を動かして Delete + ジョグ押し込みで既定へ */
+        sys_jog(2); sys_click(); sys_jog(3); sys_click(); NGST(); int hold_moved = strstr(b, "\"100ms\"") == 0;
+        midi3(0xB0, 119, 127, 0); sys_click(); midi3(0xB0, 119, 0, 0); NGST(); int hold_reset = strstr(b, "\"100ms\"") != 0 && strstr(b, "\"sys_menu\":1") != 0;
+        /* Threshold も Delete + ジョグ押し込みで Off へ */
+        sys_jog(-8); midi3(0xB0, 119, 127, 0); sys_click(); midi3(0xB0, 119, 0, 0); NGST(); int thr_reset = strstr(b, "\"pvals\":[\"Off\",\"0.2ms\",\"100ms\",\"16ms\"]") != 0;
+        /* Back: ページ → Audio の一覧 → 最上段 */
+        sys_back(); NGST(); int back1 = strstr(b, "\"pnames\":[\"Line In\",\"Line-In Gate\"]") && strstr(b, "\"sys\":[1,1,1,0,0]");
+        sys_back(); NGST(); int back2 = strstr(b, "\"sys\":[0,1,") != 0;
+        API->destroy_instance(inst); inst = 0;
+        /* Threshold -40.0dB (段 201) を保存した状態で起動: 小さい Line In は切れ、大きい Line In は通り、Move 側の小さい音は切れない */
+        FILE *wf = fopen("./v1111ng/settings.txt", "w");
+        if (wf) { fprintf(wf, "line_in 1\nng_thresh 201\nng_attack 20\nng_hold 40\nng_release 80\n"); fclose(wf); }
+        inst = API->create_instance("./v1111ng", "{}");
+        API->set_param(inst, "move_settings_path", "./v1111ng/none.json");
+        API->set_param(inst, "line_in_ok", "1");
+        HOST_BLOCKS(20);
+        double on_q = run_ng(-50, -999, 400), on_loud = run_ng(-12, -999, 400), mv_q = run_ng(-999, -50, 400);
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+        sys_top(); sys_jog(-8); sys_jog(1); sys_click(); sys_jog(-8); sys_jog(1);
+        NGST(); int saved_shown = strstr(b, "\"pvals\":[\"On\",\"-40.0dB\"]") != 0;
+        /* 1 ノッチ動かすと settings.txt に書かれる (`bank` の行より前) */
+        sys_click(); sys_click(); sys_jog(1); sys_click();
+        char all[400] = ""; FILE *rf = fopen("./v1111ng/settings.txt", "r"); size_t nr = rf ? fread(all, 1, 399, rf) : 0; all[nr] = 0; if (rf) fclose(rf);
+        const char *pn = strstr(all, "ng_thresh "), *pb = strstr(all, "\nbank ");
+        int saved = pn && atoi(pn + 10) > 201 && strstr(all, "ng_attack 20\n") && strstr(all, "ng_hold 40\n") && strstr(all, "ng_release 80\n") && (!pb || pn < pb);
+        API->destroy_instance(inst); inst = 0;
+        memset(g_mailbox, 0, sizeof g_mailbox);
+        printf("      noise gate (Line In only): Off, Line In -50 dBFS %+.2f dB | Threshold -40.0dB: Line In -50 dBFS %s, Line In -12 dBFS %+.2f dB, Move audio -50 dBFS %+.2f dB\n",
+               off_q, on_q < -60 ? "silent (< -60 dB)" : "?", on_loud, mv_q);
+        CHECK(fabs(off_q) < 0.2, "noisegate: at the default (Threshold Off) a quiet Line In passes untouched (-50 dBFS is 104 counts of 16 bit, so rounding alone is about 0.1dB)");
+        CHECK(list_ok && page_ok && back1 && back2, "noisegate: Audio lists Line In / Line-In Gate; pressing Line-In Gate opens a page with Threshold / Attack / Hold / Release (Off / 0.2ms / 100ms / 16ms); Back returns one level at a time");
+        CHECK(edit_on && thr_db && thr_off && thr_max, "noisegate: Threshold runs Off, -60.0dB ... 0.0dB with the jog");
+        CHECK(hold_moved && hold_reset && thr_reset, "noisegate: Delete + jog press puts one item back to its default");
+        CHECK(on_q < -60 && fabs(on_loud) < 0.05, "noisegate: with Threshold -40dB a -50 dBFS Line In is closed and a -12 dBFS Line In passes at unity");
+        CHECK(fabs(mv_q) < 0.2, "noisegate: Move's own audio is not gated (a -50 dBFS signal from Move passes with Threshold -40dB)");
+        CHECK(saved_shown && saved, "noisegate: the four values are saved in settings.txt (before the bank line) and read back");
     }
 
 
@@ -9670,8 +9814,8 @@ int main(void) {
                 void *fx = c->create(44100);
                 const double fmin[3] = { 200, 30, 50 }, fmax[3] = { 18000, 20000, 5000 };
                 for (int k = 0; k < 3; k++) {
-                    c->set_param(fx, k, (float)((gdb[k] + 26.0) / 32.0));
-                    c->set_param(fx, 3 + k, (float)(log(fr[k] / fmin[k]) / log(fmax[k] / fmin[k])));
+                    c->set_param(fx, 2 - k, (float)((gdb[k] + 26.0) / 32.0));      /* gdb / fr は Hi, Mid, Low の順。パラメータは Low, Mid, Hi (v1.11.0) */
+                    c->set_param(fx, 5 - k, (float)(log(fr[k] / fmin[k]) / log(fmax[k] / fmin[k])));
                     (void)qq;   /* Q は 0.71 固定 (v1.9.33) */
                 }
                 float L[128], R[128]; double ei = 0, eo = 0; long t = 0;
@@ -9713,12 +9857,12 @@ int main(void) {
             CHECK(m1k1 < -20 && m1k1 > -23, "eq3: Q is fixed at 0.71 (1.1kHz stays about -22dB, as measured with Q 0.71 in v1.9.32)");
             /* 表示 */
             char s1[32], s2[32], s3[32], s4[32], s5[32], s6[32];
-            c->format_value(0, 3, c->params[3].def_norm, s1, 32); c->format_value(0, 4, c->params[4].def_norm, s2, 32);
-            c->format_value(0, 5, c->params[5].def_norm, s3, 32); snprintf(s4, 32, "0.71");
+            c->format_value(0, 5, c->params[5].def_norm, s1, 32); c->format_value(0, 4, c->params[4].def_norm, s2, 32);
+            c->format_value(0, 3, c->params[3].def_norm, s3, 32); snprintf(s4, 32, "0.71");
             c->format_value(0, 0, c->params[0].def_norm, s5, 32); c->format_value(0, 2, 0.f, s6, 32);
             char e1[32], e2[32], e3[32], e4[32], e5[32], e6[32], e7[32];
-            c->format_value(0, 3, 0.f, e1, 32); c->format_value(0, 3, 1.f, e2, 32); c->format_value(0, 4, 0.f, e3, 32);
-            c->format_value(0, 4, 1.f, e4, 32); c->format_value(0, 5, 1.f, e5, 32); snprintf(e6, 32, "18.00"); c->format_value(0, 1, 1.f, e7, 32);
+            c->format_value(0, 5, 0.f, e1, 32); c->format_value(0, 5, 1.f, e2, 32); c->format_value(0, 4, 0.f, e3, 32);
+            c->format_value(0, 4, 1.f, e4, 32); c->format_value(0, 3, 1.f, e5, 32); snprintf(e6, 32, "18.00"); c->format_value(0, 1, 1.f, e7, 32);
             printf("      eq3 defaults: FreqHi %s / FreqMid %s / FreqLow %s / gain %s;  ranges: FreqHi %s-%s, FreqMid %s-%s, FreqLow 50Hz-%s, gain %s-%s\n",
                    s1, s2, s3, s5, e1, e2, e3, e4, e5, s6, e7);
             CHECK(!strcmp(s1, "2.50kHz") && !strcmp(s2, "909Hz") && !strcmp(s3, "303Hz") && !strcmp(s4, "0.71") && !strcmp(s5, "0.0dB"),
@@ -9743,8 +9887,8 @@ int main(void) {
             /* Common 画面: Amt Curve → FreqHi / FreqMid / FreqLow (v1.9.33: Q を外し Amt Curve を先頭へ)。FX Focus なし */
             midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(0), 127, 0); midi3(0xB0, trk(0), 0, 0); midi3(0xB0, 49, 0, 0);
             API->get_param(inst, "status", b, sizeof(b));
-            int common_ok = strstr(b, "\"pnames\":[\"Amt Curve\",\"FreqHi\",\"FreqMid\",\"FreqLow\"]") != 0 &&
-                            strstr(b, "\"pvals\":[\"Lin\",\"2.50kHz\",\"909Hz\",\"303Hz\"]") != 0;
+            int common_ok = strstr(b, "\"pnames\":[\"Amt Curve\",\"FreqLow\",\"FreqMid\",\"FreqHi\"]") != 0 &&
+                            strstr(b, "\"pvals\":[\"Lin\",\"303Hz\",\"909Hz\",\"2.50kHz\"]") != 0;
             /* K1 (Amt Curve) を回すと Amt Curve が動く */
             midi3(0xB0, 71, 1, 0); run_blocks(5, 0);
             API->get_param(inst, "status", b, sizeof(b));
@@ -9755,13 +9899,13 @@ int main(void) {
             API->get_param(inst, "status", b, sizeof(b));
             int direct = strstr(b, "\"edit_row\":0,\"edit_end\":1,\"common_row\":-1") != 0;
             /* Morph (End): Hi / Mid / Low、ロード時は Low だけ -26dB */
-            int morph_ok = strstr(b, "\"pnames\":[\"Hi\",\"Mid\",\"Low\"]") != 0 && strstr(b, "\"pvals\":[\"0.0dB\",\"0.0dB\",\"-26.0dB\"]") != 0;
+            int morph_ok = strstr(b, "\"pnames\":[\"Low\",\"Mid\",\"Hi\"]") != 0 && strstr(b, "\"pvals\":[\"-26.0dB\",\"0.0dB\",\"0.0dB\"]") != 0;
             printf("      eq3 in the host: assigned %d, Common list %s, K1 moves Amt Curve %d, end pad from Common -> Morph End directly %d, Morph End %s\n", assigned,
-                   common_ok ? "Amt Curve/FreqHi/FreqMid/FreqLow" : "?", k1_curve, direct, morph_ok ? "Hi 0.0 / Mid 0.0 / Low -26.0dB" : "?");
-            CHECK(assigned && common_ok, "eq3: Common screen lists Amt Curve then FreqHi / FreqMid / FreqLow (no Q, no FX Focus)");
+                   common_ok ? "Amt Curve/FreqLow/FreqMid/FreqHi" : "?", k1_curve, direct, morph_ok ? "Low -26.0 / Mid 0.0 / Hi 0.0dB" : "?");
+            CHECK(assigned && common_ok, "eq3: Common screen lists Amt Curve then FreqLow / FreqMid / FreqHi (no Q, no FX Focus; order reversed in v1.11.0)");
             CHECK(k1_curve, "eq3: K1 edits Amt Curve");
             CHECK(direct, "common -> morph: pressing the end pad on the Common screen opens Morph Edit (End) directly (v1.9.33)");
-            CHECK(morph_ok, "eq3: Morph screen lists Hi / Mid / Low; on load Low goes 0dB -> -26dB");
+            CHECK(morph_ok, "eq3: Morph screen lists Low / Mid / Hi (order reversed in v1.11.0); on load Low goes 0dB -> -26dB");
             to_edit_mode();
             /* FX Amount 0 → 最大で、50Hz は大きく下がり 5kHz はそのまま。Insert なので原音は二重にならない */
             API->get_param(inst, "status", b, sizeof(b));
@@ -9786,6 +9930,35 @@ int main(void) {
             printf("      eq3 FX Amount 0%% -> 100%%: 50Hz %+.2f -> %+.2f dB, 5kHz %+.2f -> %+.2f dB\n", a0_50, a1_50, a0_5k, a1_5k);
             CHECK(active && fabs(a0_50) < 0.05 && fabs(a0_5k) < 0.05, "eq3: at FX Amount 0% the patch is transparent (Insert: the dry signal is not doubled)");
             CHECK(a1_50 < -20 && fabs(a1_5k) < 0.1, "eq3: FX Amount 100% morphs Low to -26dB (50Hz cut, 5kHz untouched)");
+            API->destroy_instance(inst); inst = 0;
+        }
+        /* --- 3Band EQ: 並びを Low / Mid / Hi に逆にしても (v1.11.0)、旧い並びで書かれたパッチの値は key で読むのでずれない --- */
+        {
+            if (system("rm -rf ./v1111eq && mkdir -p ./v1111eq/patches") != 0) { }
+            { FILE *f = fopen("./v1111eq/patches/01.txt", "w");
+              if (f) { fprintf(f, "# p\nversion 3\nused 1\nmodified 1\ncolor 1 2 3\nrow 0\n  fx eq3\n  range 0 7\n"
+                                  "  p hi 0.500000 0.875000\n  p mid 0.250000 0.812500\n  p low 0.750000 0.000000\n"
+                                  "  c f_hi 1.000000\n  p f_hi 1.000000 1.000000\n  c f_mid 0.000000\n  p f_mid 0.000000 0.000000\n  c f_low 1.000000\n  p f_low 1.000000 1.000000\n"); fclose(f); } }
+            inst = API->create_instance("./v1111eq", "{}");
+            API->set_param(inst, "seq_follow_host", "0");
+            API->set_param(inst, "patch", "0"); run_blocks(20, 0);
+            to_edit_mode();
+            midi3(0x90, pad(0, 0), 100, 0); midi3(0x80, pad(0, 0), 0, 0);
+            API->get_param(inst, "status", b, sizeof(b));
+            int st_ok = strstr(b, "\"pnames\":[\"Low\",\"Mid\",\"Hi\"]") != 0 && strstr(b, "\"pvals\":[\"-2.0dB\",\"-18.0dB\",\"-10.0dB\"]") != 0;
+            { const char *q = strstr(b, "\"pvals\":"); printf("      eq3 old-order patch, Morph Start: %.40s\n", q ? q : "?"); }
+            to_edit_mode();
+            midi3(0x90, pad(0, 7), 100, 0); midi3(0x80, pad(0, 7), 0, 0);
+            API->get_param(inst, "status", b, sizeof(b));
+            int en_ok = strstr(b, "\"pvals\":[\"-26.0dB\",\"0.0dB\",\"+2.0dB\"]") != 0;
+            { const char *q = strstr(b, "\"pvals\":"); printf("      eq3 old-order patch, Morph End:   %.40s\n", q ? q : "?"); }
+            to_edit_mode();
+            midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(0), 127, 0); midi3(0xB0, trk(0), 0, 0); midi3(0xB0, 49, 0, 0);
+            API->get_param(inst, "status", b, sizeof(b));
+            int cm_ok = strstr(b, "\"pvals\":[\"Lin\",\"5.00kHz\",\"30Hz\",\"18.0kHz\"]") != 0;
+            { const char *q = strstr(b, "\"pvals\":"); printf("      eq3 old-order patch, Common:      %.48s\n", q ? q : "?"); }
+            CHECK(st_ok && en_ok, "eq3: a patch written in the old order loads each gain into its own band (Low -2 -> -26, Mid -18 -> 0, Hi -10 -> +2dB)");
+            CHECK(cm_ok, "eq3: a patch written in the old order loads each frequency into its own band (FreqLow 5kHz, FreqMid 30Hz, FreqHi 18kHz)");
             API->destroy_instance(inst); inst = 0;
         }
     }
@@ -10665,12 +10838,12 @@ int main(void) {
         midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(1), 127, 0); midi3(0xB0, trk(1), 0, 0); midi3(0xB0, 49, 0, 0); run_blocks(2, 0);
         st(); int cr = jint("common_row"), cm = jint("amask");
         press1(51);
-        /* System Settings: K1〜K5 は設定 (K5 = Line In)。K6 (Slot2) は FX Amount */
+        /* System Settings: ノブは使わない (v1.10.0 Phase 2)。このパッチの FX Amount のノブ (K5 / K6 / K8) はそのまま効く */
         midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0); run_blocks(2, 0);
         st(); int sm = jint("sys_menu"), smm = jint("amask");
         printf("      knobassign Common (row %d): amask %d; System Settings (%d): amask %d\n", cr, cm, sm, smm);
-        CHECK(cr == 1 && cm == (1 | 2 | 8) && sm == 1 && smm == 8,
-              "knobassign: Common with few parameters leaves K5/K6 as FX Amount; System Settings keeps K1..K6 for its items (v1.9.43: K6 = Automation Slew)");
+        CHECK(cr == 1 && cm == (1 | 2 | 8) && sm == 1 && smm == (1 | 2 | 8),
+              "knobassign: Common with few parameters leaves K5/K6 as FX Amount; System Settings uses no knob, so K5/K6/K8 stay FX Amount (v1.10.0)");
         press1(51);
         /* 行コピー (Copy + Track → Track): FX は写るが、ノブアサインは貼り付け先の Slot のまま */
         midi3(0xB0, 60, 127, 0);
@@ -11347,6 +11520,1888 @@ int main(void) {
         printf("      plock reload: gate 3 lock %d (before %d)\n", lockk8(3), L2);
         CHECK(lockk8(3) == L2 && strstr(sq, "step 16 patch 1") != 0, "plock: the lock is saved and loaded with the sequence (' lock a5 a6 a7 a8')");
         API->destroy_instance(inst); inst = 0;
+    }
+
+    /* ---- v1.9.50: PitchShifter の Bend 中に 2 本のヘッドが打ち消し合わない (Rise 中の音量の凹み = ユーザー報告のヨレ) ---- */
+    {
+        const subfx_class_t *c = subfx_find("pitchshift");
+        /* +1200ct、Rise / Fall を設定し、正弦波を入れて Rise 中と Fall 中の 10ms RMS を見る。
+         * v1.9.49 までは Rise 1000ms / 80〜880Hz で 10ms RMS が 0.19〜0.36 まで凹み、-3dB 以下の区間が 15〜28% あった */
+        int bad = 0; double worst_min = 9;
+        const float fr[4] = { 80.f, 220.f, 440.f, 880.f }; const float rises[2] = { 1.f, 0.5f };
+        for (int ri = 0; ri < 2; ri++) for (int fi = 0; fi < 4; fi++) {
+            void *fx = c->create(44100); c->set_param(fx, 0, 1.f); c->set_param(fx, 4, 1.f); c->set_param(fx, 6, rises[ri]); c->set_param(fx, 7, 0.5f);
+            float L[128], R[128]; long t = 0; c->set_gate(fx, 0);
+            long on = 44100, off = on + 44100 * 2; double acc = 0; long n = 0; double mn = 9; int below = 0, cnt = 0;
+            for (int b = 0; b < 44100 * 4 / 128; b++) {
+                if (t >= on) c->set_gate(fx, t < off);
+                for (int i = 0; i < 128; i++, t++) L[i] = R[i] = 0.5f * sinf(2 * (float)M_PI * fr[fi] * t / 44100.f);
+                c->process(fx, L, R, 128);
+                for (int i = 0; i < 128; i++) {
+                    long q = t - 128 + i;
+                    int in_rise = (q >= on + 2205 && q <= on + rises[ri] * 44100);       /* 頭の 50ms はフェードイン */
+                    int in_fall = (q >= off + 882 && q <= off + 22050);                     /* 頭の 20ms はサブバンドからの乗り換え */
+                    if (!in_rise && !in_fall) continue;
+                    acc += L[i] * L[i]; n++;
+                    if (n >= 441) { double r = sqrt(acc / n) / 0.354; if (r < mn) mn = r; cnt++; if (r < 0.7) below++; acc = 0; n = 0; }
+                }
+            }
+            c->destroy(fx);
+            printf("      ps bend %4.0fHz Rise %4.0fms / Fall 500ms: 10ms RMS min %.2f, windows below -3dB %d/%d\n", fr[fi], rises[ri] * 1000, mn, below, cnt);
+            if (mn < worst_min) worst_min = mn; if (below > 0 || mn < 0.8) bad++;
+        }
+        CHECK(bad == 0, "ps bend: while the pitch rises or falls, the two grain heads stay in phase (no 10ms window below -3dB, 80-880Hz)");
+        /* 安定状態の音量の揺れは増えない (以前の値: 20ms RMS の最大/最小 が +700ct 110Hz で 1.67 → 揃って 1.03) */
+        double am110;
+        {
+            void *fx = c->create(44100); c->set_param(fx, 0, 0.8f); c->set_param(fx, 4, 1.f); c->set_gate(fx, 1);
+            float L[128], R[128]; long t = 0; double acc = 0; long n = 0; double mx = 0, mn = 9;
+            for (int b = 0; b < 44100 * 2 / 128; b++) {
+                for (int i = 0; i < 128; i++, t++) L[i] = R[i] = 0.3f * sinf(2 * (float)M_PI * 110 * t / 44100.f);
+                c->process(fx, L, R, 128);
+                if (b < 44100 / 128) continue;
+                for (int i = 0; i < 128; i++) { acc += L[i] * L[i]; n++; if (n >= 882) { double r = sqrt(acc / n); if (r > mx) mx = r; if (r < mn) mn = r; acc = 0; n = 0; } }
+            }
+            c->destroy(fx); am110 = mx / mn;
+        }
+        printf("      ps steady (pitch 0.8, 110Hz): 20ms RMS max/min %.2f (was 1.67)\n", am110);
+        CHECK(am110 < 1.15, "ps bend: the alignment also tidies a steady pitch where the grain-length match had not managed it");
+    }
+
+    /* ---- v1.9.51: Tight のブロック長を |drift| で縮める (Rise 中の遅れの伸びを抑える) ---- */
+    {
+        const subfx_class_t *c = subfx_find("pitchshift");
+        /* +1200ct / Rise 1000ms。ON の後 125ms ごとにドラム風の 1 発を入れ、各発の出力の重心が何 ms 遅れるかを見る。
+         * v1.9.50 までは 0.5 → 3 → 7 → 9 → 12 → 14 → 15 → 16 → 17ms (到達後はサブバンドで 11ms)。
+         * 最大 (到達直前の 2 発) が 15ms 未満になっていること */
+        static float in[44100 * 3], out[44100 * 3]; unsigned rs = 1;
+        for (long k = 0; k < 44100 * 3; k++) { long q = k % 5512; float v = 0;
+            if (q < 1500) { rs = rs * 1664525u + 1013904223u; float nz = (rs >> 8) / 16777216.f * 2 - 1;
+                            v = expf(-q / 300.f) * (0.7f * sinf(2 * (float)M_PI * 90 * (q / 44100.f)) * expf(-q / 600.f) + 0.5f * nz); }
+            in[k] = v; }
+        void *fx = c->create(44100); c->set_param(fx, 0, 1.f); c->set_param(fx, 4, 1.f); c->set_param(fx, 6, 1.f);
+        float L[128], R[128]; long t = 0, on = 44032; c->set_gate(fx, 0);
+        for (int b = 0; b < 44100 * 3 / 128; b++) { if (t >= on) c->set_gate(fx, 1); memcpy(L, in + t, sizeof L); memcpy(R, in + t, sizeof R); c->process(fx, L, R, 128); memcpy(out + t, L, sizeof L); t += 128; }
+        c->destroy(fx);
+        double lat[9]; int nl = 0; double mx = 0;
+        printf("      ps rise latency per hit (drum, +1200ct, Rise 1000ms):");
+        for (long at = 44096; at + 1500 <= 44100 * 3 && nl < 9; at += 5512) {
+            double e = 0, m = 0, ei = 0, mi = 0;
+            for (long j = at; j < at + 1500; j++) { double w = (double)out[j] * out[j]; e += w; m += w * (j - at); double wi = (double)in[j] * in[j]; ei += wi; mi += wi * (j - at); }
+            lat[nl] = (e > 1e-9 ? m / e : 0) / 44.1 - (ei > 1e-9 ? mi / ei : 0) / 44.1; if (lat[nl] > mx) mx = lat[nl];
+            printf(" %.1f", lat[nl]); nl++;
+        }
+        printf(" ms (max %.1f, was 17)\n", mx);
+        CHECK(nl == 9 && mx < 15.5 && lat[0] < 2.0, "ps rise: with the shorter grains the wet signal never falls more than ~15ms behind during a 1 s Rise (was 17ms), and the first hit is still on time");
+    }
+
+    /* ==== v1.10.0 Phase 1: Patch Bank のストレージ層 (bank.c / 起動時の解決 / 初回シード) ==== */
+    {
+        #define B_MOD  "./v1100/mod"
+        #define B_USER "./v1100/user/banks/User"
+        char b[512];
+        /* 目印つきのバンクを作る: patches/<file> の色が (r,g,b) */
+        void mkbank(const char *root, const char *name, const char *file, int r) {
+            char cmd[700]; snprintf(cmd, sizeof cmd, "mkdir -p '%s/%s/patches'", root, name);
+            if (system(cmd) != 0) { }
+            snprintf(cmd, sizeof cmd, "%s/%s/patches/%s", root, name, file);
+            FILE *f = fopen(cmd, "w");
+            if (f) { fprintf(f, "# p\nversion 3\nused 1\nmodified 1\ncolor %d 2 3\nrow 0\n  fx -\n  range -1 -1\n  p volume 1.0 1.0\n", r); fclose(f); }
+        }
+        void slurp(const char *path, char *out, int n) { out[0] = 0; FILE *f = fopen(path, "r"); if (f) { size_t r = fread(out, 1, (size_t)n - 1, f); out[r] = 0; fclose(f); } }
+        int col0(void) { char s[16384]; API->get_param(inst, "status", s, sizeof s); const char *p = strstr(s, "\"col\":["); return p ? atoi(p + 7) : -1; }
+        double now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6; }
+        long day(int y, int mo, int d) { struct tm t; memset(&t, 0, sizeof t); t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d; t.tm_hour = 12; t.tm_isdst = -1; return (long)mktime(&t); }
+
+        /* シード元の Factory バンク。リポジトリの banks/ (テストは build/ で走る) を使う。別の場所で走らせて
+         * 見つからないとき (HANDOFF §3 の ASan の手順は /tmp で走らせる) は、同じ形のものをその場で作る */
+        const char *SRC = "../banks";
+        int real_src = access("../banks/Factory/Factory01/patches/01.txt", F_OK) == 0;
+        if (!real_src) {
+            SRC = "./v1100src/banks";
+            if (system("rm -rf ./v1100src") != 0) { }
+            for (int i = 1; i <= 32; i++) { char fn[16]; snprintf(fn, sizeof fn, "%02d.txt", i); mkbank("./v1100src/banks/Factory", "Factory01", fn, i == 1 ? 235 : i); }
+        }
+        printf("      bank tests: seed source = %s (%s)\n", SRC, real_src ? "the repository's Factory01" : "generated");
+        /* SRC の banks/ を <module_dir> へ置く / Factory 配下が元のままか */
+        void put_factory(void) { char cmd[256]; snprintf(cmd, sizeof cmd, "cp -r %s " B_MOD "/", SRC); if (system(cmd) != 0) { } }
+        int factory_intact(void) { char cmd[256]; snprintf(cmd, sizeof cmd, "diff -r %s/Factory " B_MOD "/banks/Factory > /dev/null", SRC); return system(cmd) == 0; }
+
+        fxm_bank_set_flat_test(0);
+        fxm_bank_roots_t R;
+
+        /* --- パス解決 --- */
+        fxm_bank_set_user_root_test(0);
+        fxm_bank_roots_init(&R, "/data/UserData/schwung/modules/overtake/freakytweaker");
+        CHECK(!strcmp(R.factory, "/data/UserData/schwung/modules/overtake/freakytweaker/banks/Factory") &&
+              !strcmp(R.user, "/data/UserData/UserLibrary_base/Schwung/FreakyTweaker/banks/User"),
+              "bank: Factory = <module_dir>/banks/Factory, User = /data/UserData/UserLibrary_base/Schwung/FreakyTweaker/banks/User");
+        fxm_bank_set_user_root_test(B_USER);
+        fxm_bank_set_time_test(day(2026, 12, 2));
+        if (system("rm -rf ./v1100 && mkdir -p " B_MOD "/banks/Factory " B_USER) != 0) { }
+        fxm_bank_roots_init(&R, B_MOD);
+        CHECK(fxm_bank_dir(&R, FXM_BANK_USER, "My Bank", b, sizeof b) == 0 && !strcmp(b, B_USER "/My Bank") &&
+              fxm_bank_dir(&R, FXM_BANK_FACTORY, "F", b, sizeof b) == 0 && !strcmp(b, B_MOD "/banks/Factory/F") &&
+              fxm_bank_dir(&R, FXM_BANK_USER, "", b, sizeof b) != 0 && fxm_bank_dir(&R, FXM_BANK_USER, ".x", b, sizeof b) != 0 &&
+              fxm_bank_dir(&R, FXM_BANK_USER, "a/b", b, sizeof b) != 0,
+              "bank: a bank is <root>/<name> (spaces allowed; empty, dot-leading and nested names refused)");
+
+        /* --- バンクの判定 (SPEC §1): patches/ に txt が 1 つでもあればバンク --- */
+        mkbank(B_USER, "b", "07.txt", 10);                 /* 01.txt でなくてよい */
+        mkbank(B_USER, "A", "hello.txt", 11);              /* NN.txt でなくてもよい */
+        mkbank(B_USER, ".hidden", "01.txt", 12);
+        if (system("mkdir -p " B_USER "/Empty/patches " B_USER "/NoPatches/sequences " B_USER "/Md/patches " B_USER "/DirTxt/patches/x.txt"
+                   " && touch " B_USER "/Md/patches/readme.md " B_USER "/NoPatches/sequences/01.txt " B_USER "/loose.txt") != 0) { }
+        mkbank(B_MOD "/banks/Factory", "Zeta", "01.txt", 13);
+        mkbank(B_MOD "/banks/Factory", "Factory01", "01.txt", 14);
+        CHECK(fxm_bank_is_bank(B_USER "/b") && fxm_bank_is_bank(B_USER "/A") && !fxm_bank_is_bank(B_USER "/Empty") &&
+              !fxm_bank_is_bank(B_USER "/NoPatches") && !fxm_bank_is_bank(B_USER "/Md") && !fxm_bank_is_bank(B_USER "/DirTxt") &&
+              !fxm_bank_is_bank(B_USER "/nope"),
+              "bank: a folder is a bank when patches/ holds at least one .txt (any name); empty / non-txt / missing patches/ is not");
+
+        /* --- 列挙: Factory → User、名前順、隠しフォルダとバンクでないものは出ない --- */
+        static fxm_bank_list_t L;
+        fxm_bank_scan(&R, &L);
+        printf("      bank scan:"); for (int i = 0; i < L.n; i++) printf(" %s/%s", fxm_bank_root_name(L.b[i].root), L.b[i].name); printf("\n");
+        CHECK(L.n == 4 && L.b[0].root == FXM_BANK_FACTORY && !strcmp(L.b[0].name, "Factory01") && !strcmp(L.b[1].name, "Zeta") &&
+              L.b[2].root == FXM_BANK_USER && !strcmp(L.b[2].name, "A") && !strcmp(L.b[3].name, "b"),
+              "bank scan: Factory first, then User, each in name order; hidden folders and non-banks are left out");
+        for (int i = 0; i < 70; i++) { char nm[16]; snprintf(nm, sizeof nm, "n%02d", i); mkbank(B_USER, nm, "01.txt", 20); }
+        fxm_bank_scan(&R, &L);
+        CHECK(L.n == FXM_BANK_MAX && L.b[0].root == FXM_BANK_FACTORY && L.b[1].root == FXM_BANK_FACTORY && !strcmp(L.b[2].name, "A") &&
+              !strcmp(L.b[3].name, "b") && !strcmp(L.b[4].name, "n00") && !strcmp(L.b[63].name, "n59"),
+              "bank scan: 2 Factory + 72 User banks -> the list stops at 64, still in order (… n59)");
+        {
+            double t0 = now_ms(); for (int i = 0; i < 20; i++) fxm_bank_scan(&R, &L); double dt = (now_ms() - t0) / 20;
+            printf("      bank scan of 74 banks: %.2f ms\n", dt);
+        }
+        if (system("rm -rf " B_USER "/n[0-9][0-9]") != 0) { }
+
+        /* --- "User/MyBank" の読み書き --- */
+        fxm_bank_ref_t ref;
+        CHECK(fxm_bank_parse_ref("User/My Bank", &ref) == 0 && ref.root == FXM_BANK_USER && !strcmp(ref.name, "My Bank") &&
+              fxm_bank_parse_ref("Factory/Factory01", &ref) == 0 && ref.root == FXM_BANK_FACTORY && !strcmp(ref.name, "Factory01") &&
+              fxm_bank_parse_ref("user/x", &ref) != 0 && fxm_bank_parse_ref("User/", &ref) != 0 && fxm_bank_parse_ref("User/.x", &ref) != 0 &&
+              fxm_bank_parse_ref("User/a/b", &ref) != 0 && fxm_bank_parse_ref("Other/x", &ref) != 0 && fxm_bank_parse_ref("", &ref) != 0,
+              "bank ref: \"<root>/<name>\" parses (name may contain spaces); anything else is refused");
+
+        /* --- 読み取り専用の store は何も書かない --- */
+        {
+            static fxm_store_t st; fxm_store_init(&st, B_USER "/RO"); st.readonly = 1;
+            static seq_store_t sq; seq_store_init(&sq, B_USER "/RO"); sq.readonly = 1;
+            int r1 = fxm_store_save(&st), r2 = fxm_store_save_one(&st, 3), r3 = seq_store_save(&sq);
+            CHECK(r1 == 0 && r2 == 0 && r3 == 0 && access(B_USER "/RO", F_OK) != 0,
+                  "bank: a read-only store writes nothing (no folder, no file), and the save calls still return ok");
+        }
+
+        /* --- 初回シードの名前 --- */
+        if (system("rm -rf " B_USER " " B_MOD "/banks && mkdir -p " B_USER " " B_MOD) != 0) { }
+        put_factory();
+        int s1 = fxm_bank_seed(&R, &ref); char n1[64]; snprintf(n1, sizeof n1, "%s", ref.name);
+        int same1 = system("diff -r " B_MOD "/banks/Factory/Factory01 " B_USER "/User20261202 > /dev/null") == 0;
+        int cnt1 = 0; { FILE *pp = popen("ls " B_USER "/User20261202/patches | wc -l", "r"); if (pp) { if (fscanf(pp, "%d", &cnt1) != 1) cnt1 = -1; pclose(pp); } }
+        CHECK(s1 == 0 && !strcmp(n1, "User20261202") && same1 && cnt1 == 32,
+              "bank seed: Factory/Factory01 is copied to User/User<YYYYMMDD> (32 patch files, byte-identical)");
+        if (system("mkdir -p " B_USER "/user20261202-2") != 0) { }      /* 大文字小文字違い・バンクでないフォルダでも同名とみなす */
+        int s2 = fxm_bank_seed(&R, &ref);
+        CHECK(s2 == 0 && !strcmp(ref.name, "User20261202-3"), "bank seed: an existing name gets -2, -3 … (case-insensitive)");
+        fxm_bank_set_time_test(day(2001, 1, 1));
+        int s3 = fxm_bank_seed(&R, &ref); char n3[64]; snprintf(n3, sizeof n3, "%s", ref.name);
+        int s4 = fxm_bank_seed(&R, &ref);
+        CHECK(s3 == 0 && !strcmp(n3, "User001") && s4 == 0 && !strcmp(ref.name, "User002"),
+              "bank seed: with a broken clock (year < 2020) the name is User001, User002 …");
+        fxm_bank_set_time_test(day(2026, 12, 2));
+        /* フォルダごとのコピー: sequences/ と samples/ (2 階層下、バイナリ) も写る。隠しファイルは写さない */
+        if (system("mkdir -p ./v1100/src/patches ./v1100/src/sequences ./v1100/src/samples/kick/deep && echo p > ./v1100/src/patches/01.txt"
+                   " && echo s > ./v1100/src/sequences/03.txt && head -c 70000 /dev/urandom > ./v1100/src/samples/kick/deep/k.wav"
+                   " && echo h > ./v1100/src/.hidden") != 0) { }
+        int nc = fxm_bank_copy_tree("./v1100/src", "./v1100/dst");
+        CHECK(nc == 3 && system("cmp -s ./v1100/src/samples/kick/deep/k.wav ./v1100/dst/samples/kick/deep/k.wav") == 0 &&
+              access("./v1100/dst/sequences/03.txt", F_OK) == 0 && access("./v1100/dst/.hidden", F_OK) != 0,
+              "bank copy: patches/, sequences/ and samples/ (nested, binary) are copied byte-for-byte; hidden files are not");
+
+        /* ================= 起動時の解決 (create_instance を通す) ================= */
+        /* (1) 初回起動: User が空 → Factory01 を User/User<YYYYMMDD> へシードして開く */
+        if (system("rm -rf ./v1100 && mkdir -p " B_MOD) != 0) { }
+        put_factory();
+        double t0 = now_ms();
+        inst = API->create_instance(B_MOD, "{}");
+        double t_seed = now_ms() - t0;
+        API->get_param(inst, "bank", b, sizeof b);
+        char st1[512]; slurp(B_MOD "/settings.txt", st1, sizeof st1);
+        int c1 = col0();
+        printf("      first boot: bank \"%s\", col[0] %d, create_instance %.1f ms (seed copies 32 files)\n", b, c1, t_seed);
+        CHECK(!strcmp(b, "User/User20261202 ro=0 boot=2") && c1 == 235,
+              "bank boot: first run seeds User/User<YYYYMMDD> from Factory/Factory01 and opens it (patch 01 = Factory01's)");
+        { size_t sl = strlen(st1); const char *want = "bank User/User20261202\n"; size_t wl = strlen(want);
+          CHECK(sl >= wl && !strcmp(st1 + sl - wl, want) && strstr(st1, "auto_slew 0\n") != 0,
+                "bank boot: settings.txt records `bank User/User20261202` as its last line"); }
+        API->set_param(inst, "patch", "1"); run_blocks(4, 0);
+        API->destroy_instance(inst);
+        CHECK(factory_intact() && access(B_MOD "/patches", F_OK) != 0 &&
+              access(B_MOD "/sequences", F_OK) != 0 && access(B_USER "/User20261202/patches/01.txt", F_OK) == 0,
+              "bank boot: nothing is written under Factory or to the old <module_dir>/patches; saving goes to the User bank");
+
+        /* (2) 2 回目: 記録どおり。もう一度シードしない */
+        t0 = now_ms();
+        inst = API->create_instance(B_MOD, "{}");
+        double t_boot = now_ms() - t0;
+        API->get_param(inst, "bank", b, sizeof b);
+        fxm_bank_scan(&R, &L);
+        printf("      second boot: bank \"%s\", create_instance %.1f ms, User banks %d\n", b, t_boot, L.n - 1);
+        CHECK(!strcmp(b, "User/User20261202 ro=0 boot=0") && L.n == 2, "bank boot: the next run opens the recorded bank and does not seed again");
+        API->destroy_instance(inst);
+
+        /* (3) 記録を消す (他の設定は残す) → User の先頭バンク。開いたバンクを記録し、他の設定は消さない */
+        mkbank(B_USER, "Beta", "01.txt", 42); mkbank(B_USER, "Alpha", "01.txt", 41); mkbank(B_USER, "My Bank", "01.txt", 43);
+        { FILE *f = fopen(B_MOD "/settings.txt", "w"); if (f) { fprintf(f, "seq_mode 1\npunch_quantize 2\nclock_delay -7\nclock_out 0\nline_in 1\nauto_slew 77\n"); fclose(f); } }
+        inst = API->create_instance(B_MOD, "{}");
+        API->get_param(inst, "bank", b, sizeof b); int c3 = col0();
+        API->destroy_instance(inst);
+        slurp(B_MOD "/settings.txt", st1, sizeof st1);
+        CHECK(!strcmp(b, "User/Alpha ro=0 boot=1") && c3 == 41, "bank boot: no record (a v1.9.51 settings.txt) -> the first User bank");
+        CHECK(!strcmp(st1, "seq_mode 1\npunch_quantize 2\nclock_delay -7\nclock_out 0\nline_in 1\nauto_slew 77\nbpm_auto 1\nng_thresh 0\nng_attack 20\nng_hold 40\nng_release 80\nbank User/Alpha\n"),
+              "bank boot: the bank it opened is recorded, and the six existing settings keep their values (bpm_auto and the four Noise Gate values, new in v1.11.0, are added with their defaults)");
+        {   /* 旧版 (v1.9.51) の読み方 = 「語 + 整数」の組が崩れるまで。bank の行が最後なので 6 項目とも読める */
+            FILE *f = fopen(B_MOD "/settings.txt", "r"); char key[64]; int val, nread = 0, slew = -1;
+            if (f) { while (fscanf(f, "%63s %d", key, &val) == 2) { nread++; if (!strcmp(key, "auto_slew")) slew = val; } fclose(f); }
+            CHECK(nread == 11 && slew == 77, "bank boot: a v1.9.51 build still reads all six settings (and skips over bpm_auto and the four ng_* lines) from the new settings.txt");
+        }
+
+        /* (4) 記録どおりのバンク (名前に空白) → 消すと User の先頭へ */
+        { FILE *f = fopen(B_MOD "/settings.txt", "w"); if (f) { fprintf(f, "auto_slew 5\nbank User/My Bank\n"); fclose(f); } }
+        inst = API->create_instance(B_MOD, "{}");
+        API->get_param(inst, "bank", b, sizeof b); int c4 = col0();
+        API->destroy_instance(inst);
+        CHECK(!strcmp(b, "User/My Bank ro=0 boot=0") && c4 == 43, "bank boot: the recorded bank is opened (a name with a space)");
+        { FILE *f = fopen(B_MOD "/settings.txt", "w"); if (f) { fprintf(f, "auto_slew 5\nbank User/Beta\n"); fclose(f); } }
+        inst = API->create_instance(B_MOD, "{}");
+        API->get_param(inst, "bank", b, sizeof b); int c4b = col0();
+        API->destroy_instance(inst);
+        if (system("rm -rf " B_USER "/Beta") != 0) { }
+        inst = API->create_instance(B_MOD, "{}");
+        char b2[128]; API->get_param(inst, "bank", b2, sizeof b2); int c4c = col0();
+        API->destroy_instance(inst);
+        slurp(B_MOD "/settings.txt", st1, sizeof st1);
+        CHECK(!strcmp(b, "User/Beta ro=0 boot=0") && c4b == 42 && !strcmp(b2, "User/Alpha ro=0 boot=1") && c4c == 41 &&
+              strstr(st1, "bank User/Alpha\n") != 0 && strstr(st1, "auto_slew 5\n") != 0,
+              "bank boot: when the recorded bank's folder is gone it falls back to the first User bank and records that");
+
+        /* (5) sequences/ の有無: あるバンクは読み、無いバンクは初期状態 */
+        {
+            if (system("mkdir -p '" B_USER "/Alpha/sequences'") != 0) { }
+            FILE *f = fopen(B_USER "/Alpha/sequences/02.txt", "w");
+            if (f) { fprintf(f, "# s\nversion 3\nstep 5 patch 3 len 2 amount -1\n"); fclose(f); }
+            static seq_store_t sa, sb; char da[512], db[512];
+            fxm_bank_dir(&R, FXM_BANK_USER, "Alpha", da, sizeof da); fxm_bank_dir(&R, FXM_BANK_USER, "My Bank", db, sizeof db);
+            seq_store_init(&sa, da); int ra = seq_store_load(&sa);
+            seq_store_init(&sb, db); int rb = seq_store_load(&sb);
+            int empty_b = 1; for (int i = 0; i < SEQ_COUNT; i++) if (seq_pattern_used(&sb.pat[i])) empty_b = 0;
+            CHECK(ra == 0 && seq_pattern_used(&sa.pat[1]) && sa.pat[1].steps[4].patch == 2 && sa.pat[1].steps[4].len == 2 && rb != 0 && empty_b &&
+                  access(B_USER "/My Bank/sequences", F_OK) != 0,
+                  "bank: sequences/ is read from the bank (02.txt: step 5 = P03, len 2); a bank without sequences/ gives 16 empty patterns");
+        }
+
+        /* (6) Factory を記録していたら読み取り専用で開く。終了しても Factory には書かない */
+        { FILE *f = fopen(B_MOD "/settings.txt", "w"); if (f) { fprintf(f, "bank Factory/Factory01\n"); fclose(f); } }
+        inst = API->create_instance(B_MOD, "{}");
+        API->get_param(inst, "bank", b, sizeof b); int c6 = col0();
+        API->set_param(inst, "patch", "2"); run_blocks(4, 0);
+        for (int i = 0; i < 400; i++) { run_blocks(8, 0); API->get_param(inst, "status", st1, sizeof st1); }   /* 遅延保存が走る時間 (約 9 秒ぶん) */
+        API->destroy_instance(inst);
+        CHECK(!strcmp(b, "Factory/Factory01 ro=1 boot=0") && c6 == 235 &&
+              factory_intact(),
+              "bank boot: a recorded Factory bank opens read-only; switching patches, idling and quitting write nothing under Factory");
+
+        /* (7) Factory01 が無い配布物 + User が空 → 空の User バンクを作る (既定のパッチ 32 個)。次の起動ではそれを開く */
+        if (system("rm -rf ./v1100 && mkdir -p " B_MOD) != 0) { }
+        inst = API->create_instance(B_MOD, "{}");
+        API->get_param(inst, "bank", b, sizeof b);
+        API->destroy_instance(inst);
+        int cnt7 = 0; { FILE *pp = popen("ls " B_USER "/User20261202/patches | wc -l", "r"); if (pp) { if (fscanf(pp, "%d", &cnt7) != 1) cnt7 = -1; pclose(pp); } }
+        inst = API->create_instance(B_MOD, "{}");
+        API->get_param(inst, "bank", b2, sizeof b2);
+        API->destroy_instance(inst);
+        fxm_bank_scan(&R, &L);
+        CHECK(!strcmp(b, "User/User20261202 ro=0 boot=3") && cnt7 == 32 && !strcmp(b2, "User/User20261202 ro=0 boot=0") && L.n == 1,
+              "bank boot: without Factory01 the seed makes an empty User bank (32 default patches) and reuses it on the next run");
+
+        /* (8) User のフォルダを作れない: Factory01 があれば読み取り専用で開き、記録はしない。無ければ何も開かず、何も書かない */
+        if (system("rm -rf ./v1100 && mkdir -p " B_MOD) != 0) { }
+        put_factory();
+        fxm_bank_set_user_root_test("/proc/nope/banks/User");
+        inst = API->create_instance(B_MOD, "{}");
+        API->get_param(inst, "bank", b, sizeof b); int c8 = col0();
+        API->destroy_instance(inst);
+        CHECK(!strcmp(b, "Factory/Factory01 ro=1 boot=4") && c8 == 235 && access(B_MOD "/settings.txt", F_OK) != 0 &&
+              factory_intact(),
+              "bank boot: if the User folder cannot be created, Factory01 opens read-only and nothing is recorded");
+        if (system("rm -rf ./v1100 && mkdir -p " B_MOD) != 0) { }
+        inst = API->create_instance(B_MOD, "{}");
+        API->get_param(inst, "bank", b, sizeof b);
+        API->set_param(inst, "patch", "1"); run_blocks(4, 0);
+        API->destroy_instance(inst);
+        { int left = -1; FILE *pp = popen("ls -A " B_MOD " | wc -l", "r"); if (pp) { if (fscanf(pp, "%d", &left) != 1) left = -1; pclose(pp); }
+          CHECK(!strcmp(b, "- ro=1 boot=-1") && left == 0, "bank boot: with no bank at all it runs on default patches in memory and writes no file"); }
+
+        /* (9) 時計が壊れている起動 → User001 */
+        fxm_bank_set_user_root_test(B_USER);
+        fxm_bank_set_time_test(day(1970, 1, 2));
+        if (system("rm -rf ./v1100 && mkdir -p " B_MOD) != 0) { }
+        put_factory();
+        inst = API->create_instance(B_MOD, "{}");
+        API->get_param(inst, "bank", b, sizeof b);
+        API->destroy_instance(inst);
+        CHECK(!strcmp(b, "User/User001 ro=0 boot=2"), "bank boot: first run with a broken clock seeds User/User001");
+
+        /* (10) テスト用の平置き (v1.9.51 までの置き場所) では settings.txt に bank を書かない */
+        fxm_bank_set_flat_test(1);
+        if (system("rm -rf ./v1100f && mkdir -p ./v1100f/patches") != 0) { }
+        mkbank("./v1100f", ".", "01.txt", 77);
+        inst = API->create_instance("./v1100f", "{}");
+        int c10 = col0();
+        API->destroy_instance(inst);
+        slurp("./v1100f/settings.txt", st1, sizeof st1);
+        CHECK(c10 == 77 && strstr(st1, "bank ") == 0, "bank: the flat test layout reads <module_dir>/patches and records no bank");
+
+        fxm_bank_set_time_test(0);
+        fxm_bank_set_user_root_test(0);
+        fxm_bank_set_flat_test(1);
+        #undef B_MOD
+        #undef B_USER
+    }
+
+    /* ==== v1.10.0: サンプル一覧の上限 64 → 256 (ユーザー指定) ==== */
+    {
+        const subfx_class_t *c = subfx_find("euclidsampler");
+        /* 300 個の .wav を置く (走査は名前しか見ない) → 一覧は 256 個で止まる */
+        if (system("rm -rf ./v1100smp && mkdir -p ./v1100smp/user ./v1100smp/factory && cd ./v1100smp/user && for i in $(seq -w 1 300); do : > s$i.wav; done") != 0) { }
+        dsm_set_dirs_test("./v1100smp/user", "./v1100smp/factory");
+        void *fx = c->create(44100);
+        int cur = -1, n = c->list_count(fx, 0, &cur);
+        c->set_param(fx, 0, 1.f);
+        int cur_last = -1; c->list_count(fx, 0, &cur_last);
+        int steps = c->step_count(fx, 0);
+        char nm[160] = ""; int has = c->list_key(0, 1.f, nm, sizeof nm);
+        int found = 0; float back = c->list_norm(0, nm, &found);
+        printf("      sampler list: 300 files on disk -> %d listed, last index %d, step count %d, name of the last \"%s\" -> norm %.4f\n", n, cur_last, steps, nm, back);
+        CHECK(n == 256 && cur_last == 255 && steps == 256 && has && found && back == 1.f,
+              "sampler: the sample list holds up to 256 files (was 64); the last one can be selected and saved by name");
+        c->destroy(fx);
+        void *fx2 = c->create(44100);
+        dsm_install_test_files(fx2, 1000);
+        int n2 = c->list_count(fx2, 0, 0);
+        c->destroy(fx2);
+        CHECK(n2 == 256, "sampler: the list never grows past 256");
+        dsm_set_dirs_test(0, 0);
+    }
+
+    /* ==== v1.10.0 Phase 2: System Settings の階層化とジョグ操作 (SPEC §4) ==== */
+    {
+        static char b[16384];
+        if (system("rm -rf ./v1100p2 && mkdir -p ./v1100p2/patches") != 0) { }
+        g_hbeat = -1.0;
+        inst = API->create_instance("./v1100p2", "{}");
+        API->set_param(inst, "seq_follow_host", "0"); API->set_param(inst, "bpm", "120");
+        run_blocks(10, 0);
+        int lv, cat, cur, ed;
+        #define SYS_OPEN() do { midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0); } while (0)
+        #define ST() API->get_param(inst, "status", b, sizeof b)
+        void slurp2(char *out, int n) { out[0] = 0; FILE *f = fopen("./v1100p2/settings.txt", "r"); if (f) { size_t r = fread(out, 1, (size_t)n - 1, f); out[r] = 0; fclose(f); } }
+        double bpm_now(void) { ST(); const char *p = strstr(b, "\"bpm\":"); return p ? atof(p + 6) : -1; }
+
+        /* 開く: 最上段に 4 つのカテゴリ */
+        SYS_OPEN(); ST(); sys_state(&lv, &cat, &cur, &ed);
+        CHECK(strstr(b, "\"sys_menu\":1") && lv == 0 && cat == 0 && cur == 0 && ed == 0 &&
+              strstr(b, "\"pnames\":[\"File\",\"Audio\",\"MIDI\",\"Sequencer\"]") && strstr(b, "\"pvals\":[\"\",\"\",\"\",\"\"]"),
+              "sys: Shift+Mute opens the top level: File / Audio / MIDI / Sequencer");
+        /* ジョグ = カーソル移動 (端で止まる) */
+        sys_jog(2); sys_state(&lv, &cat, &cur, &ed); int c2 = cat;
+        sys_jog(10); sys_state(&lv, &cat, &cur, &ed); int c3 = cat;
+        sys_jog(-10); sys_state(&lv, &cat, &cur, &ed);
+        CHECK(c2 == 2 && c3 == 3 && cat == 0 && lv == 0, "sys: the jog moves the cursor through the categories and stops at both ends");
+        /* File: 4 つの動作 (値なし)。Phase 2 では押し込んでも何も起きない */
+        sys_click(); ST(); sys_state(&lv, &cat, &cur, &ed);
+        int file_ok = lv == 1 && cat == 0 && strstr(b, "\"pnames\":[\"Patch Bank Load\",\"Patch Bank Save\",\"Patch Bank Rename\",\"Patch Bank Delete\"]") &&
+                      strstr(b, "\"pvals\":[\"\",\"\",\"\",\"\"]");
+        sys_jog(1); sys_click(); ST(); sys_state(&lv, &cat, &cur, &ed);
+        int in_list = lv == 2 && strstr(b, "\"title\":\"Patch Bank Save\"") != 0;      /* Phase 3: 押し込むとバンク一覧 (階層 2) */
+        sys_back(); sys_state(&lv, &cat, &cur, &ed);
+        CHECK(file_ok && in_list && lv == 1 && cur == 1 && ed == 0, "sys: File lists Patch Bank Load / Save / Rename / Delete (actions without a value; pressing opens the bank list)");
+        /* 各カテゴリの中身 */
+        sys_back(); sys_jog(1); sys_click(); ST(); int audio_ok = strstr(b, "\"pnames\":[\"Line In\",\"Line-In Gate\"]") && strstr(b, "\"pvals\":[\"On\",\"Off\"]");   /* 既定 On (v1.11.0) */
+        sys_back(); sys_jog(1); sys_click(); ST(); int midi_ok = strstr(b, "\"pnames\":[\"MIDI Clock Out\",\"MIDI Clock Delay\"]") && strstr(b, "\"pvals\":[\"On\",\"+0ms\"]");
+        sys_back(); sys_jog(1); sys_click(); ST(); int seq_ok = strstr(b, "\"pnames\":[\"Seq Mode\",\"Punch-In Quantize\",\"Automation Slew\"]") && strstr(b, "\"pvals\":[\"Standard\",\"Off\",\"0%\"]");
+        CHECK(audio_ok && midi_ok && seq_ok, "sys: Audio = Line In / MIDI = MIDI Clock Out, MIDI Clock Delay / Sequencer = Seq Mode, Punch-In Quantize, Automation Slew");
+        /* 項目の上では、ジョグは移動だけ (値は変わらない)。押し込みで編集 → ジョグで値 → 押し込みで確定 */
+        sys_jog(1); ST(); sys_state(&lv, &cat, &cur, &ed);
+        int moved_only = cur == 1 && ed == 0 && strstr(b, "\"punch_q\":0");
+        sys_click(); sys_state(0, 0, 0, &ed); int ed1 = ed;
+        sys_jog(2); ST(); sys_state(&lv, &cat, &cur, &ed);
+        int changed = strstr(b, "\"punch_q\":2") && cur == 1 && ed == 1;
+        sys_click(); sys_state(0, 0, 0, &ed); int ed0 = ed;
+        sys_jog(1); ST(); sys_state(&lv, &cat, &cur, &ed);
+        CHECK(moved_only && ed1 == 1 && changed && ed0 == 0 && cur == 2 && strstr(b, "\"punch_q\":2"),
+              "sys: on an item the jog only moves; press = start editing, jog = change the value, press = confirm");
+        { char st[512]; slurp2(st, sizeof st); CHECK(strstr(st, "punch_quantize 2\n") != 0, "sys: the changed value is saved in settings.txt"); }
+        /* Back: 編集中 → 編集を終える (値はそのまま) / 項目 → 最上段 / 最上段 → 閉じる */
+        sys_jog(-1); sys_click(); sys_jog(1); sys_back(); ST(); sys_state(&lv, &cat, &cur, &ed);
+        int b1 = lv == 1 && ed == 0 && strstr(b, "\"punch_q\":3") && strstr(b, "\"sys_menu\":1");
+        sys_back(); ST(); sys_state(&lv, &cat, &cur, &ed); int b2 = lv == 0 && cat == 3 && strstr(b, "\"sys_menu\":1");
+        sys_back(); ST();
+        CHECK(b1 && b2 && strstr(b, "\"sys_menu\":0") && strstr(b, "\"behaviour\":0"),
+              "sys: Back steps out one level at a time (edit -> items -> top -> closed) and does not switch the Behaviour");
+        /* カーソルは覚えている: 開き直すと同じ場所。値の編集だけは終わっている */
+        SYS_OPEN(); sys_state(&lv, &cat, &cur, &ed); int r1 = lv == 0 && cat == 3;
+        sys_click(); sys_state(&lv, &cat, &cur, &ed); int r2 = lv == 1 && cur == 1;
+        sys_click();                                   /* 編集中のまま Shift + Mute で閉じる */
+        SYS_OPEN(); ST(); int closed = strstr(b, "\"sys_menu\":0") != 0;
+        SYS_OPEN(); sys_state(&lv, &cat, &cur, &ed);
+        CHECK(r1 && r2 && closed && lv == 1 && cat == 3 && cur == 1 && ed == 0,
+              "sys: Shift+Mute closes it too, and reopening returns to the same level and cursor (not editing)");
+        /* ノブ 1〜8 では何も変わらない (K8 の FX Amount は従来どおり)。ノブに触れても枠は出ない */
+        {
+            char s0[512], s1[512]; slurp2(s0, sizeof s0);
+            float a0 = get_amount();
+            midi3(0x90, 1, 100, 0);
+            for (int k = 0; k < 7; k++) { midi3(0xB0, 71 + k, 1, 0); midi3(0xB0, 71 + k, 1, 0); midi3(0xB0, 71 + k, 127, 0); midi3(0xB0, 71 + k, 1, 0); }
+            ST(); int no_touch = strstr(b, "\"touch\":{\"knob\":2") == 0; int still = strstr(b, "\"sys_menu\":1") != 0;
+            midi3(0x80, 1, 0, 0);
+            for (int i = 0; i < 20; i++) midi3(0xB0, 78, 1, 0);
+            slurp2(s1, sizeof s1);
+            printf("      sys knobs: settings unchanged %d, K8 FX Amount %.3f -> %.3f\n", !strcmp(s0, s1), a0, get_amount());
+            CHECK(!strcmp(s0, s1) && no_touch && still && get_amount() > a0 + 0.02f,
+                  "sys: knobs 1-7 change nothing and show no cursor; K8 is still FX Amount; the menu stays open");
+        }
+        /* ジョグは System Settings のもの: BPM / Swing は動かず、押し込みもタップテンポや BPM auto にならない */
+        {
+            sys_top();
+            double bpm0 = bpm_now();
+            ST(); int auto0 = strstr(b, "\"bpm_auto\":1") != 0;      /* v1.11.0: 既定は auto。変わらないことを見る */
+            sys_jog(5); midi3(0xB0, 49, 127, 0); sys_jog(-3); midi3(0xB0, 49, 0, 0);
+            ST(); int menu_kept = strstr(b, "\"sys_menu\":1") != 0;
+            for (int i = 0; i < 4; i++) { sys_click(); run_blocks(120, 0); sys_back(); }       /* 一定間隔の押し込み = タップテンポにならない */
+            API->set_param(inst, "jog_click_cc", "3"); midi3(0xB0, 3, 127, 0); run_blocks(800, 0); midi3(0xB0, 3, 0, 0); sys_back();   /* 2.3 秒の長押し */
+            ST(); double bpm1 = bpm_now();
+            printf("      sys jog: bpm %.1f -> %.1f\n", bpm0, bpm1);
+            CHECK(menu_kept && bpm1 == bpm0 && (strstr(b, "\"bpm_auto\":1") != 0) == auto0 && strstr(b, "\"swing\":0.5") && strstr(b, "\"sys_menu\":1"),
+                  "sys: while it is open the jog does not touch BPM or Swing, and a press is neither a tap nor the BPM-auto long press (Shift does not close it)");
+        }
+        /* 値の編集の加速: ゆっくり = 1 ノッチ 1ms、速く回すと最大 4ms (ノブと同じ計算) */
+        {
+            sys_reset(3);
+            sys_goto(3); sys_click();
+            for (int i = 0; i < 10; i++) { run_blocks(60, 0); sys_jog(1); }                    /* 174ms おき */
+            ST(); int slow = strstr(b, "\"+10ms\"") != 0;
+            sys_click(); sys_click();
+            for (int i = 0; i < 10; i++) sys_jog(1);                                             /* 間を空けずに 10 ノッチ */
+            const char *v = strstr(b, "x"); (void)v;
+            ST(); int fast = strstr(b, "\"+47ms\"") != 0;
+            { const char *pv = strstr(b, "\"pvals\""); printf("      sys accel: 10 slow notches -> +10ms %d, then 10 fast notches -> %.40s\n", slow, pv ? pv : "?"); }
+            CHECK(slow && fast, "sys: MIDI Clock Delay moves 1ms per slow notch and up to 4ms per notch when spun fast (1 + 9 x 4 = 37ms)");
+            sys_click(); sys_reset(3);
+        }
+        /* Delete + ジョグ押し込み: 最上段と File の項目では何もしない */
+        {
+            sys_top(); sys_jog(-8);
+            midi3(0xB0, 119, 127, 0); sys_click(); midi3(0xB0, 119, 0, 0);
+            sys_state(&lv, &cat, &cur, &ed); int top_noop = lv == 0;
+            sys_click(); midi3(0xB0, 119, 127, 0); sys_click(); midi3(0xB0, 119, 0, 0);
+            ST(); sys_state(&lv, &cat, &cur, &ed);
+            CHECK(top_noop && lv == 1 && cat == 0 && ed == 0 && strstr(b, "\"sys_menu\":1"), "sys: Delete + jog press does nothing on the top level or on a File action");
+            sys_top();
+        }
+        /* ほかのボタンは従来どおり閉じるだけ / 走行中も開ける */
+        midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0); ST(); int closed_copy = strstr(b, "\"sys_menu\":0") != 0;
+        midi3(0xB0, 85, 127, 0); run_blocks(20, 0);
+        SYS_OPEN(); ST(); int open_run = strstr(b, "\"sys_menu\":1") && strstr(b, "\"seq_run\":1");
+        sys_turn(0, 1); ST(); int set_run = strstr(b, "\"seq_direct\":1") && strstr(b, "\"seq_run\":1");
+        sys_reset(0);
+        sys_back(); midi3(0xB0, 85, 127, 0); run_blocks(20, 0);
+        CHECK(closed_copy && open_run && set_run, "sys: other buttons still just close it; it opens and works while the sequencer runs");
+        API->destroy_instance(inst); inst = 0;
+        #undef SYS_OPEN
+        #undef ST
+    }
+
+    /* ==== v1.10.0 Phase 3: File 配下の 4 動作 (Load / Save / Rename / Delete) とダイアログ (SPEC §5 / §7 / §9) ==== */
+    {
+        #define B_MOD  "./v1100p3/mod"
+        #define B_USER "./v1100p3/user/banks/User"
+        static char b[16384];
+        char bk[256], dg[256];
+        void mkbank(const char *root, const char *name, const char *file, int r) {
+            char cmd[700]; snprintf(cmd, sizeof cmd, "mkdir -p '%s/%s/patches'", root, name);
+            if (system(cmd) != 0) { }
+            snprintf(cmd, sizeof cmd, "%s/%s/patches/%s", root, name, file);
+            FILE *f = fopen(cmd, "w");
+            if (f) { fprintf(f, "# p\nversion 3\nused 1\nmodified 1\ncolor %d 2 3\nrow 0\n  fx -\n  range -1 -1\n  p volume 1.0 1.0\n", r); fclose(f); }
+        }
+        void slurp(const char *path, char *out, int n) { out[0] = 0; FILE *f = fopen(path, "r"); if (f) { size_t r = fread(out, 1, (size_t)n - 1, f); out[r] = 0; fclose(f); } }
+        double now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6; }
+        long day(int y, int mo, int d) { struct tm t; memset(&t, 0, sizeof t); t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d; t.tm_hour = 12; t.tm_isdst = -1; return (long)mktime(&t); }
+        #define ST() API->get_param(inst, "status", b, sizeof b)
+        #define SYS_OPEN() do { midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0); } while (0)
+        const char *bank(void) { API->get_param(inst, "bank", bk, sizeof bk); return bk; }
+        int diag(const char *key) { API->get_param(inst, "bank_diag", dg, sizeof dg); const char *q = strstr(dg, key); return q ? atoi(q + strlen(key)) : -999; }
+        int col0(void) { ST(); const char *q = strstr(b, "\"col\":["); return q ? atoi(q + 7) : -1; }
+        int jget(const char *key) { char k[48]; snprintf(k, sizeof k, "\"%s\":", key); const char *q = strstr(b, k); return q ? atoi(q + strlen(k)) : -999; }
+        /* System Settings を開き直して、File の i 番目 (0 Load / 1 Save / 2 Rename / 3 Delete) の一覧に入る */
+        void file_list(int i) {
+            ST(); if (strstr(b, "\"sys_menu\":1")) { midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0); }
+            SYS_OPEN(); sys_top(); sys_jog(-8); sys_click(); sys_jog(-8); sys_jog(i); sys_click();
+            ST(); ST();                                  /* 一覧は status (UI スレッド) で作られる */
+        }
+        /* 一覧のカーソル行の文字列 */
+        const char *list_item(void) {
+            static char out[64]; out[0] = 0; ST();
+            const char *l = strstr(b, "\"list\":{"); if (!l) return out;
+            const char *sp = strstr(l, "\"sel\":"); const char *it = strstr(l, "\"items\":[");
+            if (!sp || !it) return out;
+            int sel = atoi(sp + 6); const char *q = it + 9;
+            for (int i = 0; i < sel && q && *q == '"'; i++) { q = strchr(q + 1, '"'); if (q) q++; if (q && *q == ',') q++; }
+            if (q && *q == '"') { const char *e = strchr(q + 1, '"'); if (e && e - q - 1 < 63) { memcpy(out, q + 1, (size_t)(e - q - 1)); out[e - q - 1] = 0; } }
+            return out;
+        }
+        /* 一覧で name の行 (字下げと * を除いて比べる) へ動かす。見つかれば 1 */
+        int list_goto(const char *name) {
+            sys_jog(-80);
+            for (int i = 0; i < 80; i++) {
+                const char *it = list_item(); while (*it == ' ' || *it == '*') it++;
+                if (!strcmp(it, name)) return 1;
+                sys_jog(1);
+            }
+            return 0;
+        }
+        /* 要求を実行させる (status = UI スレッド) → オーディオを少し回す → もう一度 status */
+        void settle(void) { ST(); run_blocks(3, 0); ST(); ST(); }
+        void dlg_ok(void) { sys_jog(1); sys_click(); }
+        void dlg_cancel(void) { sys_jog(-1); sys_click(); }
+        int exists(const char *path) { return access(path, F_OK) == 0; }
+        /* System Settings を閉じる (開いている間は、ほかのボタンは「閉じるだけ」で本来の動作をしないため) */
+        void menu_close(void) { ST(); if (strstr(b, "\"sys_menu\":1")) { midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0); } }
+
+        /* ---------- bank.c の部品 ---------- */
+        CHECK(fxm_bank_name_valid("My Bank-1_(a)") && fxm_bank_name_valid("12345678901234567890") && !fxm_bank_name_valid("123456789012345678901") &&
+              !fxm_bank_name_valid("") && !fxm_bank_name_valid(".x") && !fxm_bank_name_valid(" x") && !fxm_bank_name_valid("x ") &&
+              !fxm_bank_name_valid("a/b") && !fxm_bank_name_valid("a\\b") && !fxm_bank_name_valid("a:b") && !fxm_bank_name_valid("a*b") &&
+              !fxm_bank_name_valid("a?b") && !fxm_bank_name_valid("a\"b") && !fxm_bank_name_valid("a<b") && !fxm_bank_name_valid("a>b") && !fxm_bank_name_valid("a|b"),
+              "bank name: 1-20 characters, no leading dot, no leading / trailing space, none of / \\ : * ? \" < > |");
+        { char o[FXM_BANK_NAME_LEN]; int v1 = fxm_bank_name_trim("  Pad 1  ", o); int ok1 = v1 && !strcmp(o, "Pad 1");
+          int v2 = fxm_bank_name_trim("   ", o);
+          CHECK(ok1 && !v2, "bank name: leading / trailing spaces are trimmed (inner spaces stay); an all-space name is refused"); }
+        fxm_bank_roots_t R;
+        fxm_bank_set_flat_test(0);
+        fxm_bank_set_user_root_test(B_USER);
+        fxm_bank_set_time_test(day(2026, 12, 2));
+        if (system("rm -rf ./v1100p3 && mkdir -p " B_MOD "/banks/Factory " B_USER) != 0) { }
+        fxm_bank_roots_init(&R, B_MOD);
+        mkbank(B_USER, "MyBank", "01.txt", 30); mkbank(B_USER, "Other", "01.txt", 31);
+        if (system("mkdir -p " B_USER "/Other/samples/kick/deep && echo w > " B_USER "/Other/samples/kick/deep/k.wav && echo h > " B_USER "/Other/.hidden && echo h > " B_USER "/Other/samples/.h2") != 0) { }
+        { char act[FXM_BANK_NAME_LEN] = "";
+          CHECK(fxm_bank_user_find_ci(&R, "mybank", act) && !strcmp(act, "MyBank") && !fxm_bank_user_find_ci(&R, "nope", act),
+                "bank: an existing name is found ignoring case"); }
+        CHECK(fxm_bank_user_delete(&R, "Other") == 0 && !exists(B_USER "/Other") && exists(B_USER "/MyBank/patches/01.txt") &&
+              fxm_bank_user_delete(&R, "Other") == 0,
+              "bank delete: the folder goes with everything in it (nested samples, hidden files); other banks stay");
+        mkbank(B_USER, "Other", "01.txt", 31);
+        int rn1 = fxm_bank_user_rename(&R, "Other", "Renamed");
+        int rn1ok = rn1 == 0 && !exists(B_USER "/Other") && exists(B_USER "/Renamed/patches/01.txt");
+        int rn2 = fxm_bank_user_rename(&R, "Renamed", "renamed");                 /* 大文字小文字だけの変更 */
+        int rn2ok = rn2 == 0 && exists(B_USER "/renamed/patches/01.txt");
+        int rn3 = fxm_bank_user_rename(&R, "renamed", "MYBANK");                  /* 同名 (大文字小文字違い) の別のバンクへ = 上書き */
+        char c3[256]; slurp(B_USER "/MYBANK/patches/01.txt", c3, sizeof c3);
+        CHECK(rn1ok && rn2ok && rn3 == 0 && !exists(B_USER "/MyBank") && !exists(B_USER "/renamed") && strstr(c3, "color 31 "),
+              "bank rename: plain rename, case-only rename, and rename over an existing name (ignoring case) replaces that bank");
+        if (system("rm -rf ./v1100p3") != 0) { }
+
+        /* ---------- 画面の流れ (create_instance を通す) ---------- */
+        if (system("mkdir -p " B_MOD "/banks/Factory") != 0) { }
+        for (int i = 1; i <= 32; i++) { char fn[16]; snprintf(fn, sizeof fn, "%02d.txt", i); mkbank(B_MOD "/banks/Factory", "Factory01", fn, i == 1 ? 235 : i); }
+        if (system("cp -r " B_MOD "/banks ./v1100p3/factory_orig") != 0) { }
+        g_hbeat = -1.0;
+        inst = API->create_instance(B_MOD, "{}");                                /* 初回シード → User/User20261202 */
+        API->set_param(inst, "seq_follow_host", "0"); API->set_param(inst, "bpm", "120"); API->set_param(inst, "jog_click_cc", "3");
+        run_blocks(10, 0);
+        mkbank(B_USER, "Beta", "01.txt", 42); mkbank(B_USER, "Alpha", "01.txt", 41);
+        if (system("mkdir -p " B_USER "/Alpha/sequences && printf '# s\\nversion 3\\nstep 1 patch 1 len 2\\n' > " B_USER "/Alpha/sequences/01.txt") != 0) { }
+
+        /* --- 一覧 --- */
+        file_list(0);
+        int lv, cat, cur, ed; sys_state(&lv, &cat, &cur, &ed);
+        CHECK(lv == 2 && strstr(b, "\"title\":\"Patch Bank Load\"") &&
+              strstr(b, "\"items\":[\"Factory/\",\"  Factory01\",\"User/\",\"  Alpha\",\"  Beta\",\" *User20261202\"]") && !strcmp(list_item(), " *User20261202"),
+              "bank list (Load): Factory/ and User/ headings with indented names, * on the current bank, cursor on the current bank");
+        file_list(1); int save_ok = strstr(b, "\"title\":\"Patch Bank Save\"") && strstr(b, "\"items\":[\"User/\",\"  <Save to New>\",\"  Alpha\",\"  Beta\",\" *User20261202\"]");
+        file_list(2); int ren_ok = strstr(b, "\"title\":\"Patch Bank Rename\"") && strstr(b, "\"items\":[\"User/\",\"  Alpha\",\"  Beta\",\" *User20261202\"]");
+        file_list(3); int del_ok = strstr(b, "\"title\":\"Patch Bank Delete\"") && strstr(b, "\"items\":[\"User/\",\"  Alpha\",\"  Beta\",\" *User20261202\"]");
+        CHECK(save_ok && ren_ok && del_ok, "bank list: Save = User banks with <Save to New> first; Rename / Delete = User banks only (no Factory)");
+        sys_jog(-80); const char *first = list_item(); int at_first = !strcmp(first, "  Alpha");
+        sys_jog(80); int at_last = !strcmp(list_item(), " *User20261202");
+        sys_back(); sys_state(&lv, 0, &cur, 0);
+        CHECK(at_first && at_last && lv == 1 && cur == 3, "bank list: the jog moves through the banks (headings are skipped) and Back returns to the File items");
+
+        /* --- Load (停止中): 即時。未保存の編集は前のバンクへ書かれる --- */
+        to_edit_mode();
+        trk_longpress(2); jog_to_fx("tapestop"); midi3(0xB0, 3, 127, 0); midi3(0xB0, 3, 0, 0);     /* P01 の行 3 に TapeStop (保存は 1.5 秒後のはず) */
+        file_list(0);
+        int found = list_goto("Beta"); sys_click();
+        double t0 = now_ms(); ST(); double t_stage = now_ms() - t0;                                  /* 1 段階目 (読み込み + プール) */
+        int ready = diag("ready="), swaps0 = diag("swaps=");
+        char bank_before[64]; snprintf(bank_before, sizeof bank_before, "%s", bank());
+        t0 = now_ms(); run_blocks(1, 0); double t_swap = now_ms() - t0;                              /* 2 段階目 (次のブロック) */
+        int swaps1 = diag("swaps=");
+        ST(); ST(); sys_state(&lv, 0, 0, 0);
+        printf("      bank load (stopped): stage %.2f ms on the UI thread, the swapping block %.3f ms, bank \"%s\" -> \"%s\"\n", t_stage, t_swap, bank_before, bank());
+        CHECK(found && ready == 1 && !strncmp(bank_before, "User/User20261202", 17) && swaps1 == swaps0 + 1 && !strncmp(bank(), "User/Beta ro=0", 14) &&
+              col0() == 42 && jget("patch") == 0 && jget("patch_active") == 0 && jget("edit_row") == -1 && lv == 1,
+              "bank load (stopped): read on the UI thread, swapped in at the next audio block; no patch selected, edit target P01, back at the File items");
+        for (int i = 0; i < 40; i++) ST();                                                           /* 前のバンクの未保存ぶんを書く (1 回に 1 ファイル) */
+        { char st1[512], p1[2048]; slurp(B_MOD "/settings.txt", st1, sizeof st1); slurp(B_USER "/User20261202/patches/01.txt", p1, sizeof p1);
+          CHECK(strstr(st1, "bank User/Beta\n") && strstr(p1, "fx tapestop") && diag("oldflush=") == 0,
+                "bank load: settings.txt records the new bank, and the unsaved edit is written to the bank it was made in"); }
+
+        /* --- Load (走行中): 次の小節の頭で適用。それまで "Bank load queued" --- */
+        menu_close(); midi3(0xB0, 85, 127, 0); run_blocks(40, 0);
+        file_list(0); list_goto("Alpha"); sys_click(); ST();
+        int q1 = diag("queued="), q_shown = strstr(b, "\"bank_q\":1") != 0, still_beta = !strncmp(bank(), "User/Beta", 9);
+        for (int i = 0; i < 6; i++) sys_back();                                                      /* Back ではキャンセルできない (メニューは閉じる) */
+        ST(); int q_after_back = strstr(b, "\"bank_q\":1") != 0 && strstr(b, "\"sys_menu\":0") != 0;
+        file_list(0); list_goto("User20261202"); sys_click(); ST();                                  /* キュー中にもう一度 Load = 後から選んだ方 */
+        int blocks = 0, step_prev = -1, step_at = -1, prev_at = -1; double pos_at = -1;
+        int sw = diag("swaps=");
+        for (; blocks < 4000; blocks++) {
+            ST(); step_prev = jget("seq_step");
+            run_blocks(1, 0);
+            if (diag("swaps=") != sw) { ST(); step_at = jget("seq_step"); prev_at = step_prev;
+                char sd[256]; API->get_param(inst, "syncdiag", sd, sizeof sd); const char *q = strstr(sd, "\"pos\":"); pos_at = q ? atof(q + 6) : -1; break; }
+        }
+        ST(); int q_gone = strstr(b, "\"bank_q\":1") == 0;
+        double late_ms = pos_at * (60000.0 / 120.0 / 4.0);                                           /* 小節の頭を過ぎてから入れ替えたブロックの終わりまで */
+        printf("      bank load (running, 120 BPM): queued %d, swapped in the block where STEP %d -> %d; that block ends %.2f ms after the bar head (1 block = 2.90 ms)\n",
+               q1, prev_at + 1, step_at + 1, late_ms);
+        CHECK(q1 == 1 && q_shown && still_beta && q_after_back && prev_at == 15 && step_at == 0 && late_ms >= 0 && late_ms <= 2.91 && q_gone &&
+              !strncmp(bank(), "User/User20261202 ro=0", 22) && jget("seq_run") == 1,
+              "bank load (running): queued until the next bar head (applied within one audio block of it); Back cannot cancel; a second Load replaces the queued one");
+        /* Play で止めたら即適用 */
+        file_list(0); list_goto("Alpha"); sys_click(); ST(); int q2 = diag("queued=");
+        run_blocks(2, 0); int not_yet = !strncmp(bank(), "User/User20261202", 17);
+        /* ロード待ちのバンクは、待っている間は消せない / 名前を変えられない (入れ替えた後の保存先が無くなるため) */
+        file_list(3); list_goto("Alpha"); sys_click(); ST(); int busy_del = strstr(b, "\"msg\":[\"Load another bank\",\"first.\"") != 0; sys_click();
+        file_list(2); list_goto("Alpha"); sys_click(); ST(); int busy_ren = strstr(b, "\"msg\":[\"Load another bank\",\"first.\"") != 0; sys_click();
+        CHECK(busy_del && busy_ren && exists(B_USER "/Alpha/patches/01.txt") && diag("queued=") == 1,
+              "bank load (running): the queued bank cannot be deleted or renamed while it waits");
+        midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);                                              /* メニューを閉じる */
+        midi3(0xB0, 85, 127, 0); run_blocks(2, 0); ST();
+        CHECK(q2 == 1 && not_yet && !strncmp(bank(), "User/Alpha ro=0", 15) && jget("seq_run") == 0 && strstr(b, "\"bank_q\":1") == 0 && col0() == 41,
+              "bank load (running): stopping with Play applies the queued bank at once");
+        /* Audition 中 (停止中に STEP を押さえてパターンを試聴): 解除して即時ロード */
+        menu_close(); rec_off();
+        midi3(0xB0, 16 + 0, 127, 0); run_blocks(4, 0); ST(); int aud_run = jget("seq_run");
+        SYS_OPEN(); sys_top(); sys_jog(-8); sys_click(); sys_jog(-8); sys_click(); ST(); ST();
+        list_goto("Beta"); sys_click(); ST(); run_blocks(2, 0); ST();
+        int aud_ok = aud_run == 1 && !strncmp(bank(), "User/Beta", 9) && jget("seq_run") == 0;
+        midi3(0xB0, 16 + 0, 0, 0); run_blocks(4, 0); ST();
+        CHECK(aud_ok && jget("seq_run") == 0 && !strncmp(bank(), "User/Beta", 9), "bank load (audition): the audition is released and the bank loads at once");
+
+        /* --- Factory の Load: 確認ダイアログ。Cancel と Back は何もせず一覧へ戻る (ユーザー指定: 保存先の無い状態を作らない) --- */
+        int sw_f = diag("swaps=");
+        file_list(0); list_goto("Factory01"); sys_click(); ST();
+        int d1 = strstr(b, "\"dlg\":{\"t\":1,\"sel\":0,\"msg\":[\"This bank is\",\"Protected. Save as\",\"a User bank?\"]}") != 0;
+        sys_jog(1); ST(); int d_ok = strstr(b, "\"dlg\":{\"t\":1,\"sel\":1") != 0;
+        sys_jog(3); ST(); int d_ok2 = strstr(b, "\"sel\":1,\"msg\"") != 0;
+        sys_jog(-1); ST(); int d_cancel = strstr(b, "\"dlg\":{\"t\":1,\"sel\":0") != 0;
+        sys_click(); settle(); sys_state(&lv, 0, 0, 0);
+        int c_list = lv == 2 && strstr(b, "\"dlg\"") == 0 && !strcmp(list_item(), "  Factory01") && !strncmp(bank(), "User/Beta ro=0", 14);
+        sys_click(); sys_back(); settle(); sys_state(&lv, 0, 0, 0);
+        int b_list = lv == 2 && strstr(b, "\"dlg\"") == 0 && !strcmp(list_item(), "  Factory01") && !strncmp(bank(), "User/Beta ro=0", 14) && diag("swaps=") == sw_f;
+        CHECK(d1 && d_ok && d_ok2 && d_cancel && c_list && b_list,
+              "factory load: a Cancel / OK dialog (Cancel first, the jog picks); Cancel and Back both return to the list and load nothing");
+        /* OK → 名前 → User バンクとして作ってロード (ここでは名前をテスト用の口から渡す。命名画面そのものは下の Phase 4 のテストで) */
+        file_list(0); list_goto("Factory01"); sys_click(); dlg_ok(); ST();
+        int wait_name = strstr(b, "\"name\":{\"t\":\"Save to New\",\"s\":\"\"") != 0 && strstr(b, "\"dlg\"") == 0;   /* 命名画面が開く (Phase 4) */
+        API->set_param(inst, "sys_name_test", "From Fac"); ST();
+        int ask = strstr(b, "\"dlg\":{\"t\":1,\"sel\":0,\"msg\":[\"Save as\",\"From Fac?\",\"\"]}") != 0;
+        dlg_ok(); settle();
+        CHECK(wait_name && ask && !strncmp(bank(), "User/From Fac ro=0", 18) && col0() == 235 &&
+              system("diff -r " B_MOD "/banks/Factory/Factory01 '" B_USER "/From Fac' > /dev/null") == 0 &&
+              system("diff -r ./v1100p3/factory_orig " B_MOD "/banks > /dev/null") == 0,
+              "factory load: OK -> name -> confirm -> the Factory bank is copied to User/<name> and that copy is loaded");
+        /* 同名 (大文字小文字違い) があれば上書きの確認。Cancel なら何も起きない */
+        file_list(0); list_goto("Factory01"); sys_click(); dlg_ok(); API->set_param(inst, "sys_name_test", "ALPHA"); ST();
+        int ow = strstr(b, "\"msg\":[\"Alpha\",\"exists. Overwrite?\",\"\"]") != 0;
+        dlg_cancel(); settle();
+        char a1[256]; slurp(B_USER "/Alpha/patches/01.txt", a1, sizeof a1);
+        CHECK(ow && strstr(a1, "color 41 ") && !strncmp(bank(), "User/From Fac", 13) && !exists(B_USER "/ALPHA"),
+              "factory load: an existing name (ignoring case) asks before overwriting; Cancel leaves everything as it was");
+
+        /* --- Save --- */
+        /* 既存のバンクへ: 必ず確認。OK で中身を置き換え、カレントがそのバンクになる */
+        file_list(1); list_goto("Alpha"); sys_click(); ST();
+        int sv_ask = strstr(b, "\"msg\":[\"Overwrite\",\"Alpha?\",\"\"]") != 0;
+        dlg_cancel(); settle(); slurp(B_USER "/Alpha/patches/01.txt", a1, sizeof a1); int sv_cancel = strstr(a1, "color 41 ") && !strncmp(bank(), "User/From Fac", 13);
+        file_list(1); list_goto("Alpha"); sys_click(); dlg_ok();
+        t0 = now_ms(); ST(); double t_save_other = now_ms() - t0; settle();
+        slurp(B_USER "/Alpha/patches/01.txt", a1, sizeof a1);
+        { char st1[512]; slurp(B_MOD "/settings.txt", st1, sizeof st1);
+          int n32 = 0; FILE *pp = popen("ls " B_USER "/Alpha/patches | wc -l", "r"); if (pp) { if (fscanf(pp, "%d", &n32) != 1) n32 = -1; pclose(pp); }
+          CHECK(sv_ask && sv_cancel && strstr(a1, "color 235 ") && n32 == 32 && !strncmp(bank(), "User/Alpha ro=0", 15) && strstr(st1, "bank User/Alpha\n") &&
+                exists(B_USER "/From Fac/patches/01.txt"),
+                "bank save: an existing bank asks first; OK replaces its contents with the current 32 patches and it becomes the current bank"); }
+        /* <Save to New> → 名前 → 確認 → 作成。カレントが新しいバンクになる。走行中の保存の時間も測る */
+        midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
+        midi3(0xB0, 85, 127, 0); run_blocks(40, 0);
+        file_list(1); list_goto("<Save to New>"); sys_click(); ST(); int sn_wait = strstr(b, "\"name\":{\"t\":\"Save to New\"") != 0;
+        API->set_param(inst, "sys_name_test", "  New One  "); ST(); int sn_ask = strstr(b, "\"msg\":[\"Save as\",\"New One?\",\"\"]") != 0;
+        dlg_ok();
+        t0 = now_ms(); ST(); double t_save_new = now_ms() - t0; settle();
+        { int np = 0, ns = 0; FILE *pp = popen("ls '" B_USER "/New One/patches' | wc -l; ls '" B_USER "/New One/sequences' | wc -l", "r");
+          if (pp) { if (fscanf(pp, "%d %d", &np, &ns) != 2) np = -1; pclose(pp); }
+          printf("      bank save: to another existing bank %.2f ms, <Save to New> while running %.2f ms (%d patch + %d sequence files, one status call)\n", t_save_other, t_save_new, np, ns);
+          CHECK(sn_wait && sn_ask && np == 32 && ns == 16 && !strncmp(bank(), "User/New One ro=0", 17) && jget("seq_run") == 1,
+                "bank save: <Save to New> -> name (trimmed) -> confirm -> a new User bank is written and becomes the current bank; the sequencer keeps running"); }
+        midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
+        midi3(0xB0, 85, 127, 0); run_blocks(4, 0);
+        /* 使えない名前は通知して作らない */
+        { const char *badn[] = { ".hidden", "a/b", "123456789012345678901", "   ", "q?" }; int all_bad = 1;
+          for (int i = 0; i < 5; i++) {
+              file_list(1); list_goto("<Save to New>"); sys_click(); API->set_param(inst, "sys_name_test", badn[i]); ST();
+              if (!strstr(b, "\"dlg\":{\"t\":2,\"sel\":0,\"msg\":[\"Invalid name.\"")) all_bad = 0;
+              sys_click(); ST(); if (strstr(b, "\"dlg\"")) all_bad = 0;                              /* 通知は押し込みで閉じる */
+          }
+          CHECK(all_bad && !strncmp(bank(), "User/New One", 12) && !exists(B_USER "/.hidden") && !exists(B_USER "/q?"),
+                "bank save: an unusable name (leading dot, slash, 21 characters, only spaces, ?) shows a notice and saves nothing"); }
+        /* 読み取り専用の Factory (起動時の記録が Factory だった場合にだけ起きる) から Save to New → 以後は保存される */
+        menu_close();
+        API->destroy_instance(inst);
+        { FILE *f = fopen(B_MOD "/settings.txt", "w"); if (f) { fprintf(f, "bank Factory/Factory01\n"); fclose(f); } }
+        inst = API->create_instance(B_MOD, "{}");
+        API->set_param(inst, "seq_follow_host", "0"); API->set_param(inst, "bpm", "120"); API->set_param(inst, "jog_click_cc", "3");
+        run_blocks(10, 0); to_edit_mode();
+        int ro_boot = !strncmp(bank(), "Factory/Factory01 ro=1", 22);
+        ST(); int ro_flag = strstr(b, "\"bank_ro\":1") != 0;        /* 画面に "!Not saved!" を出すための印 (Phase 6) */
+        trk_longpress(2); jog_to_fx("tapestop"); midi3(0xB0, 3, 127, 0); midi3(0xB0, 3, 0, 0);         /* 読み取り専用のまま編集 */
+        for (int i = 0; i < 300; i++) { run_blocks(8, 0); ST(); }
+        int ro_clean = system("diff -r ./v1100p3/factory_orig " B_MOD "/banks > /dev/null") == 0;
+        file_list(1); list_goto("<Save to New>"); sys_click(); API->set_param(inst, "sys_name_test", "Mine"); dlg_ok(); settle();
+        { char p1[2048]; slurp(B_USER "/Mine/patches/01.txt", p1, sizeof p1);
+          ST(); int ro_gone = strstr(b, "\"bank_ro\"") == 0;
+          CHECK(ro_flag && ro_gone, "not saved: status carries bank_ro only while a read-only Factory bank is open (it goes away after Save to New)");
+          CHECK(ro_boot && ro_clean && !strncmp(bank(), "User/Mine ro=0", 14) && exists(B_USER "/Mine/patches/32.txt") && strstr(p1, "fx tapestop") &&
+                system("diff -r ./v1100p3/factory_orig " B_MOD "/banks > /dev/null") == 0,
+                "bank save: a read-only Factory bank (only reachable from a recorded Factory bank at boot) writes nothing; Save to New keeps the edits and makes it writable"); }
+
+        /* --- Rename --- */
+        file_list(2); list_goto("Beta"); sys_click(); API->set_param(inst, "sys_name_test", "Gamma"); settle();
+        int r_plain = !exists(B_USER "/Beta") && exists(B_USER "/Gamma/patches/01.txt") && !strncmp(bank(), "User/Mine", 9);
+        file_list(2); list_goto("Mine"); sys_click(); API->set_param(inst, "sys_name_test", "Mine 2"); settle();           /* カレントバンク */
+        { char st1[512]; slurp(B_MOD "/settings.txt", st1, sizeof st1);
+          int r_cur = !exists(B_USER "/Mine") && exists(B_USER "/Mine 2/patches/01.txt") && !strncmp(bank(), "User/Mine 2 ro=0", 16) && strstr(st1, "bank User/Mine 2\n");
+          /* リネーム後の保存は新しいフォルダへ */
+          menu_close(); trk_longpress(1); jog_to_fx("filter"); midi3(0xB0, 3, 127, 0); midi3(0xB0, 3, 0, 0);
+          for (int i = 0; i < 300; i++) { run_blocks(8, 0); ST(); }
+          char p1[2048]; slurp(B_USER "/Mine 2/patches/01.txt", p1, sizeof p1);
+          CHECK(r_plain && r_cur && strstr(p1, "fx filter") && !exists(B_USER "/Mine"),
+                "bank rename: a bank is renamed; renaming the current bank also updates settings.txt, and later saves go to the renamed folder"); }
+        file_list(2); list_goto("Gamma"); sys_click(); API->set_param(inst, "sys_name_test", "alpha"); ST();              /* 同名 (大文字小文字違い) の別のバンク */
+        int r_ask = strstr(b, "\"msg\":[\"Alpha\",\"exists. Overwrite?\",\"\"]") != 0;
+        dlg_ok(); settle(); slurp(B_USER "/alpha/patches/01.txt", a1, sizeof a1);
+        int r_over = r_ask && !exists(B_USER "/Gamma") && !exists(B_USER "/Alpha") && strstr(a1, "color 42 ");
+        file_list(2); list_goto("alpha"); sys_click(); API->set_param(inst, "sys_name_test", "MINE 2"); ST();             /* カレントバンクの名前へは上書きできない */
+        int r_block = strstr(b, "\"dlg\":{\"t\":2,\"sel\":0,\"msg\":[\"Load another bank\",\"first.\"") != 0;
+        sys_back(); ST(); int r_closed = strstr(b, "\"dlg\"") == 0;
+        file_list(2); list_goto("alpha"); sys_click(); API->set_param(inst, "sys_name_test", "alpha"); settle();           /* 変えていない */
+        CHECK(r_over && r_block && r_closed && exists(B_USER "/alpha/patches/01.txt") && exists(B_USER "/Mine 2/patches/01.txt") && strstr(b, "\"dlg\"") == 0,
+              "bank rename: onto another bank's name asks and then replaces it; onto the current bank's name is refused; an unchanged name does nothing");
+
+        /* --- Delete --- */
+        file_list(3); list_goto("Mine 2"); sys_click(); ST();
+        int dl_cur = strstr(b, "\"dlg\":{\"t\":2,\"sel\":0,\"msg\":[\"Load another bank\",\"first.\"") != 0;
+        sys_click(); ST(); int dl_closed = strstr(b, "\"dlg\"") == 0 && exists(B_USER "/Mine 2/patches/01.txt");
+        if (system("mkdir -p " B_USER "/alpha/samples/a/b && echo w > " B_USER "/alpha/samples/a/b/x.wav && echo h > " B_USER "/alpha/.h") != 0) { }
+        file_list(3); list_goto("alpha"); sys_click(); ST();
+        int dl_ask = strstr(b, "\"msg\":[\"Delete\",\"alpha?\",\"\"]") != 0;
+        dlg_cancel(); settle(); int dl_kept = exists(B_USER "/alpha/patches/01.txt");
+        file_list(3); list_goto("alpha"); sys_click(); dlg_ok(); settle();
+        file_list(3);
+        CHECK(dl_cur && dl_closed && dl_ask && dl_kept && !exists(B_USER "/alpha") && !list_goto("alpha") && list_goto("Mine 2"),
+              "bank delete: the current bank cannot be deleted (\"Load another bank first.\"); another bank is deleted with its whole folder after a confirm");
+        /* ほかのボタンは、ダイアログごと閉じるだけ (何も実行しない) */
+        file_list(3); list_goto("From Fac"); sys_click(); midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0); settle();
+        SYS_OPEN(); ST(); sys_state(&lv, 0, 0, 0);
+        CHECK(exists(B_USER "/From Fac/patches/01.txt") && strstr(b, "\"dlg\"") == 0 && lv == 1,
+              "dialog: any other button closes System Settings with the dialog and does nothing; reopening returns to the File items");
+        midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
+
+        /* --- 完了メッセージ (ユーザー指定 2026-12-03): "Bank load queued" と同じ箱で Bank Loaded! / Saved! / Renamed! / Deleted! ---
+         * ボタン / パッドを押したら消える。押さなければ時間 (1 秒) が来るまで出る */
+        {
+            menu_close();
+            mkbank(B_USER, "MsgA", "01.txt", 61); mkbank(B_USER, "MsgB", "01.txt", 62);
+            const char *done(void) { static char o[40]; o[0] = 0; ST(); const char *q = strstr(b, "\"bank_done\":\""); if (q) { q += 13; const char *e = strchr(q, '"'); if (e && e - q < 39) { memcpy(o, q, (size_t)(e - q)); o[e - q] = 0; } } return o; }
+            /* Load (停止中): 入れ替わった時点で出る。約 1 秒で消える */
+            file_list(0); list_goto("MsgA"); sys_click(); ST(); int none_yet = done()[0] == 0;
+            run_blocks(1, 0); int l_shown = !strcmp(done(), "Bank Loaded!");
+            int blocks_shown = 0; for (; blocks_shown < 2000 && done()[0]; blocks_shown++) run_blocks(1, 0);
+            double shown_ms = blocks_shown * 128.0 / 44.1;
+            /* Load (走行中): キューの間は "Bank load queued"、小節の頭で "Bank Loaded!" に替わる */
+            menu_close(); midi3(0xB0, 85, 127, 0); run_blocks(40, 0);
+            file_list(0); list_goto("MsgB"); sys_click(); ST();
+            int q_only = strstr(b, "\"bank_q\":1") != 0 && done()[0] == 0;
+            int sw = diag("swaps="), guard = 0; while (diag("swaps=") == sw && guard++ < 4000) run_blocks(1, 0);
+            ST(); int q_to_done = strstr(b, "\"bank_q\":1") == 0 && !strcmp(done(), "Bank Loaded!");
+            /* 出ている間にボタンを押すと消える (押したボタンは普通に働く: Play = 停止)。ノブ / ジョグの回転では消えない */
+            midi3(0xB0, 71, 1, 0); sys_jog(1); int turn_keeps = !strcmp(done(), "Bank Loaded!");
+            midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);                                          /* メニューを閉じる (これもボタン) */
+            int btn_clears = done()[0] == 0;
+            midi3(0xB0, 85, 127, 0); run_blocks(4, 0); ST(); int stopped = jget("seq_run") == 0;
+            printf("      bank message: \"Bank Loaded!\" stays %.0f ms when nothing is pressed\n", shown_ms);
+            CHECK(none_yet && l_shown && shown_ms > 980.0 && shown_ms < 1010.0 && q_only && q_to_done && turn_keeps && btn_clears && stopped,
+                  "bank message: \"Bank Loaded!\" appears when the bank is swapped in (replacing \"Bank load queued\"), lasts 1 s, and a button press clears it");
+            /* Save / Rename / Delete。パッドを押しても消える */
+            file_list(1); list_goto("MsgA"); sys_click(); dlg_ok(); settle(); int m_saved = !strcmp(done(), "Bank Saved!");
+            menu_close(); int pad_note = pad(3, 7);
+            file_list(2); list_goto("MsgB"); sys_click(); API->set_param(inst, "sys_name_test", "MsgC"); settle(); int m_ren = !strcmp(done(), "Bank Renamed!");
+            midi3(0x90, 0, 100, 0); midi3(0x80, 0, 0, 0); int touch_keeps = !strcmp(done(), "Bank Renamed!");     /* ノブのタッチでは消えない */
+            midi3(0x90, pad_note, 100, 0); midi3(0x80, pad_note, 0, 0); int pad_clears = done()[0] == 0;
+            file_list(3); list_goto("MsgC"); sys_click(); dlg_ok(); settle(); int m_del = !strcmp(done(), "Bank Deleted!");
+            /* 取り消した操作・失敗・通知では出ない */
+            menu_close(); for (int i = 0; i < 400; i++) run_blocks(1, 0);
+            file_list(3); list_goto("MsgA"); sys_click(); ST(); int notice = strstr(b, "Load another bank") != 0; sys_click();
+            file_list(3); list_goto("Mine 2"); sys_click(); dlg_cancel(); settle(); int no_msg = done()[0] == 0;
+            /* Factory を OK → User バンクとして保存してロード: "Bank Saved!" (ユーザー指定) */
+            file_list(0); list_goto("Factory01"); sys_click(); dlg_ok(); API->set_param(inst, "sys_name_test", "MsgF"); dlg_ok(); settle();
+            int m_fac = !strcmp(done(), "Bank Saved!") && !strncmp(bank(), "User/MsgF ro=0", 14);
+            CHECK(m_saved && m_ren && touch_keeps && pad_clears && m_del && notice && no_msg && m_fac,
+                  "bank message: Bank Saved! / Bank Renamed! / Bank Deleted!; a pad press clears it; a cancelled action shows none; Factory -> OK shows \"Bank Saved!\"");
+            menu_close(); for (int i = 0; i < 400; i++) run_blocks(1, 0);
+        }
+
+        /* --- 鳴っている最中のロード (停止中): 素通しへ戻るときの段差を測る ---
+         * リポジトリの Factory01 の P01 (DubSiren → Filter。押している間サイレンが鳴る) を使う。build/ 以外で走らせて見つからないときは測らない */
+        if (exists("../banks/Factory/Factory01/patches/01.txt")) {
+            menu_close();
+            if (system("cp -r ../banks/Factory/Factory01 " B_USER "/Loud") != 0) { }
+            file_list(0); list_goto("Loud"); sys_click();
+            t0 = now_ms(); ST(); double t_real = now_ms() - t0;                                        /* 実物の Factory01 (32 パッチ) の 1 段階目 */
+            printf("      bank load of the real Factory01 (32 patches): stage 1 = %.2f ms in one status call (files + FX pool for P01)\n", t_real);
+            settle(); menu_close();
+            ST(); if (!strstr(b, "\"patch_mode\":1")) { session_tap(); ST(); }
+            for (int i = 0; i < 60; i++) midi3(0xB0, 78, 3, 0);                                      /* FX Amount を上げる */
+            for (int i = 0; i < 40; i++) ST();                                                       /* FX のプールが確保されるのを待つ */
+            midi3(0x90, pad(0, 0), 100, 0);
+            static int16_t buf[256]; long t = 0; int16_t prevL = 0;
+            double worst_before = 0, worst_swap = 0, wet = 0, dry_after = 0; long nw = 0, nd = 0;
+            SYS_OPEN(); sys_top(); sys_jog(-8); sys_click(); sys_jog(-8); sys_click(); ST(); ST(); list_goto("Mine 2"); sys_click();
+            int act = -1, swap_blk = -1, sw0 = diag("swaps=");
+            for (int blk = 0; blk < 700; blk++) {
+                if (blk == 400) { ST(); act = jget("patch_active"); }                                /* ここで 1 段階目 → 次のブロックで入れ替え */
+                int16_t in[128];
+                for (int i = 0; i < 128; i++, t++) { in[i] = (int16_t)(4000.0 * sin(2 * M_PI * 220.0 * t / 44100.0)); buf[2 * i] = in[i]; buf[2 * i + 1] = in[i]; }
+                API->process_block(inst, buf, 128);
+                if (swap_blk < 0 && blk >= 400 && diag("swaps=") != sw0) swap_blk = blk;
+                for (int i = 0; i < 128; i++) { double d = fabs((double)buf[2 * i] - prevL); prevL = buf[2 * i];
+                    double diff = (double)buf[2 * i] - in[i];
+                    if (blk >= 250 && blk < 400) { if (d > worst_before) worst_before = d; wet += diff * diff; nw++; }
+                    if (blk >= 400 && blk < 460 && d > worst_swap) worst_swap = d;
+                    if (blk >= 600) { dry_after += diff * diff; nd++; } }
+            }
+            midi3(0x80, pad(0, 0), 0, 0);
+            wet = sqrt(wet / (nw ? nw : 1)); dry_after = sqrt(dry_after / (nd ? nd : 1));
+            printf("      bank load while a patch sounds (Factory01 P01 held, 220 Hz input peak 4000): FX part before %.0f rms, after %.1f rms; swapped in block +%d;\n"
+                   "        largest sample-to-sample step: while the patch sounds %.0f, around the swap %.0f\n", wet, dry_after, swap_blk - 400, worst_before, worst_swap);
+            CHECK(act == 1 && wet > 300.0 && swap_blk == 400 && dry_after < 3.0 && !strncmp(bank(), "User/Mine 2", 11) && worst_swap <= worst_before * 1.5 + 200.0,
+                  "bank load: switching banks while a patch sounds goes back to the dry signal without a jump larger than the patch's own waveform");
+        } else {
+            printf("      (bank load while a patch sounds: skipped - ../banks/Factory/Factory01 not found from this directory)\n");
+        }
+        API->destroy_instance(inst); inst = 0;
+        CHECK(system("diff -r ./v1100p3/factory_orig " B_MOD "/banks > /dev/null") == 0 && !exists(B_MOD "/patches"),
+              "bank: after all of the above nothing was ever written under Factory or to the old <module_dir>/patches");
+        fxm_bank_set_time_test(0);
+        fxm_bank_set_user_root_test(0);
+        fxm_bank_set_flat_test(1);
+        #undef B_MOD
+        #undef B_USER
+        #undef ST
+        #undef SYS_OPEN
+    }
+
+    /* ==== v1.10.0 Phase 3 (修正): カレント以外のパッチへの編集も自動保存される ====
+     * 実機報告: Test2 で P01 だけ残してほかをクリア → 別のバンクをロード → Test2 をロードし直すと、クリアしたはずのパッチが戻っている
+     * (明示的に Save すれば消えている)。原因: Delete + パッド / Copy + パッド は、対象がカレントパッチでないと保存の印が付かなかった */
+    {
+        #define B_MOD  "./v1100p3b/mod"
+        #define B_USER "./v1100p3b/user/banks/User"
+        static char b[16384]; char bk[256];
+        #define ST() API->get_param(inst, "status", b, sizeof b)
+        void slurp(const char *path, char *out, int n) { out[0] = 0; FILE *f = fopen(path, "r"); if (f) { size_t r = fread(out, 1, (size_t)n - 1, f); out[r] = 0; fclose(f); } }
+        int used_files(const char *bankname) {      /* そのバンクのフォルダで、編集済み ("modified 1") のパッチファイルの数。クリアしたパッチは "modified 0" */
+            char cmd[512]; int n = -1; snprintf(cmd, sizeof cmd, "grep -l '^modified 1' '" B_USER "/%s'/patches/*.txt 2>/dev/null | wc -l", bankname);
+            FILE *pp = popen(cmd, "r"); if (pp) { if (fscanf(pp, "%d", &n) != 1) n = -1; pclose(pp); } return n;
+        }
+        void load_bank(const char *name) {
+            ST(); if (strstr(b, "\"sys_menu\":1")) { midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0); }
+            midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+            sys_top(); sys_jog(-8); sys_click(); sys_jog(-8); sys_click(); ST(); ST();
+            sys_jog(-80);
+            for (int i = 0; i < 80; i++) {
+                ST(); const char *l = strstr(b, "\"list\":{"); const char *sp = l ? strstr(l, "\"sel\":") : 0; const char *it = l ? strstr(l, "\"items\":[") : 0;
+                char cur[64] = ""; if (sp && it) { int sel = atoi(sp + 6); const char *q = it + 9;
+                    for (int k = 0; k < sel && q && *q == '"'; k++) { q = strchr(q + 1, '"'); if (q) q++; if (q && *q == ',') q++; }
+                    if (q && *q == '"') { const char *e = strchr(q + 1, '"'); if (e && e - q - 1 < 63) { memcpy(cur, q + 1, (size_t)(e - q - 1)); cur[e - q - 1] = 0; } } }
+                const char *c = cur; while (*c == ' ' || *c == '*') c++;
+                if (!strcmp(c, name)) break;
+                sys_jog(1);
+            }
+            sys_click(); ST(); run_blocks(3, 0); ST();
+            midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
+            for (int i = 0; i < 60; i++) ST();                       /* 前のバンクの未保存ぶんを書き終える */
+        }
+        fxm_bank_set_flat_test(0);
+        fxm_bank_set_user_root_test(B_USER);
+        if (system("rm -rf ./v1100p3b && mkdir -p " B_MOD " " B_USER "/Main/patches") != 0) { }
+        for (int i = 1; i <= 32; i++) { char fn[300]; snprintf(fn, sizeof fn, B_USER "/Main/patches/%02d.txt", i); FILE *f = fopen(fn, "w");
+            if (f) { fprintf(f, "# p\nversion 3\nused 1\nmodified 1\ncolor %d 2 3\nrow 0\n  fx -\n  range -1 -1\n  p volume 1.0 1.0\n", 100 + i); fclose(f); } }
+        if (system("cp -r " B_USER "/Main " B_USER "/Test2") != 0) { }         /* 実機と同じ: Test2 は別のバンクの複製 */
+        { FILE *f = fopen(B_MOD "/settings.txt", "w"); if (f) { fprintf(f, "bank User/Test2\n"); fclose(f); } }
+        g_hbeat = -1.0;
+        inst = API->create_instance(B_MOD, "{}");
+        API->set_param(inst, "seq_follow_host", "0"); API->set_param(inst, "jog_click_cc", "3");
+        run_blocks(10, 0);
+        API->get_param(inst, "bank", bk, sizeof bk);
+        int start_ok = !strncmp(bk, "User/Test2", 10) && used_files("Test2") == 32;
+        /* Patch Mode で Delete + パッド: P02〜P32 をクリア (P01 = カレントは残す) */
+        ST(); if (!strstr(b, "\"patch_mode\":1")) { session_tap(); ST(); }
+        midi3(0xB0, 119, 127, 0);
+        for (int p2 = 1; p2 < 32; p2++) { int note = pad(p2 / 8, p2 % 8); midi3(0x90, note, 100, 0); midi3(0x80, note, 0, 0); }
+        midi3(0xB0, 119, 0, 0);
+        run_blocks(4, 0);
+        /* (1) そのまま別のバンクをロードして戻る。バンクの切り替えは 32 パッチ全部を書く (ユーザー指定 2026-12-04):
+         *     編集していないパッチのファイルを消しておくと、切り替えで書き直される */
+        if (system("rm -f " B_USER "/Test2/patches/20.txt") != 0) { }
+        load_bank("Main");
+        CHECK(access(B_USER "/Test2/patches/20.txt", F_OK) == 0, "autosave: switching banks writes all 32 patches of the bank being left (like quitting does)");
+        int after_switch = used_files("Test2");
+        load_bank("Test2");
+        API->get_param(inst, "bank", bk, sizeof bk);
+        int back_ok = !strncmp(bk, "User/Test2", 10);
+        API->set_param(inst, "patch", "5"); run_blocks(8, 0); ST();
+        const char *cq = strstr(b, "\"col\":["); int col5 = cq ? atoi(cq + 7) : -1;      /* クリア済みなら既定色。戻っていれば 106 */
+        printf("      autosave: Test2 after clearing P02-P32 and switching banks -> %d patch file(s) still hold an edited patch; P06 colour after reloading %d (the stale file had 106)\n", after_switch, col5);
+        CHECK(start_ok && back_ok && after_switch == 1 && col5 != 106,
+              "autosave: patches cleared with Delete + pad stay cleared after loading another bank and coming back (no explicit Save needed)");
+        /* (2) バンクを切り替えなくても、しばらく操作が無ければ書かれる: Copy + パッドで P01 → P09 */
+        API->set_param(inst, "patch", "0"); run_blocks(8, 0);
+        ST(); if (!strstr(b, "\"patch_mode\":1")) { session_tap(); ST(); }
+        midi3(0xB0, 60, 127, 0);
+        midi3(0x90, pad(0, 0), 100, 0); midi3(0x80, pad(0, 0), 0, 0);
+        midi3(0x90, pad(1, 0), 100, 0); midi3(0x80, pad(1, 0), 0, 0);
+        midi3(0xB0, 60, 0, 0);
+        for (int i = 0; i < 400; i++) { run_blocks(8, 0); ST(); }                         /* 約 9 秒ぶん放置 */
+        { char p9[512]; slurp(B_USER "/Test2/patches/09.txt", p9, sizeof p9);
+          CHECK(strstr(p9, "used 1") && strstr(p9, "color 101 "), "autosave: a patch pasted with Copy + pad onto another slot is written after the idle delay"); }
+        /* (2b) ユーザーの確認 (2026-12-04): パッチのファイルが一部しか無いバンクをロードしたとき、無いパッチに前のバンクの内容が残らないか。
+         *      Only1 は 01.txt だけ。Main (32 パッチ、色 101〜132) → Only1 → Main → Only1 と切り替えて、メモリの中身を色で見る */
+        {
+            if (system("mkdir -p " B_USER "/Only1/patches") != 0) { }
+            { FILE *f = fopen(B_USER "/Only1/patches/01.txt", "w");
+              if (f) { fprintf(f, "# p\nversion 3\nused 1\nmodified 1\ncolor 200 2 3\nrow 0\n  fx -\n  range -1 -1\n  p volume 1.0 1.0\n"); fclose(f); } }
+            int colof(int idx) { char v[8]; snprintf(v, sizeof v, "%d", idx); API->set_param(inst, "patch", v); run_blocks(8, 0); ST(); const char *q = strstr(b, "\"col\":["); return q ? atoi(q + 7) : -1; }
+            int modof(void) { ST(); const char *q = strstr(b, "\"modified\":"); return q ? atoi(q + 11) : -1; }
+            load_bank("Main");
+            int m6 = colof(5), m20 = colof(19), m32 = colof(31);
+            load_bank("Only1");
+            int o1 = colof(0), o6 = colof(5); int o6mod = modof(); int o20 = colof(19), o32 = colof(31);
+            load_bank("Main");
+            int m6b = colof(5);
+            load_bank("Only1");
+            int o1b = colof(0), o6b = colof(5), o32b = colof(31);
+            printf("      partial bank: Main P06/P20/P32 colour %d/%d/%d -> Only1 (only 01.txt) P01 %d, P06/P20/P32 %d/%d/%d (default = 49, modified %d) -> Main P06 %d -> Only1 again P01 %d, P06 %d, P32 %d\n",
+                   m6, m20, m32, o1, o6, o20, o32, o6mod, m6b, o1b, o6b, o32b);
+            CHECK(m6 == 106 && m20 == 120 && m32 == 132 && o1 == 200 && o6 == 49 && o20 == 49 && o32 == 49 && o6mod == 0 && m6b == 106 && o1b == 200 && o6b == 49 && o32b == 49,
+                  "bank load: a bank that holds only some patch files gives empty patches for the rest - nothing of the previously loaded bank stays in memory");
+            load_bank("Test2");
+        }
+        /* (3) どの編集も、最後の操作から約 1.5 秒で書かれる (ユーザー指定 2026-12-04)。パッチを替えたり画面を閉じたりしなくてよい:
+         *     Patch Mode でパッドを押さえたまま K2 = 色の R を回す */
+        {
+            for (int i = 0; i < 400; i++) { run_blocks(8, 0); ST(); }                 /* 保存の要求が残っていない状態から */
+            char before[512], after[512]; slurp(B_USER "/Test2/patches/01.txt", before, sizeof before);
+            ST(); if (!strstr(b, "\"patch_mode\":1")) { session_tap(); ST(); }
+            midi3(0x90, pad(0, 0), 100, 0);
+            for (int i = 0; i < 6; i++) { midi3(0xB0, 72, 127, 0); run_blocks(4, 0); ST(); }
+            int blocks = 0; double waited = -1;
+            for (; blocks < 2000; blocks += 4) { run_blocks(4, 0); ST(); slurp(B_USER "/Test2/patches/01.txt", after, sizeof after); if (strcmp(before, after)) { waited = blocks * 128.0 / 44.1; break; } }
+            midi3(0x80, pad(0, 0), 0, 0);
+            const char *c0 = strstr(before, "color "), *c1 = strstr(after, "color ");
+            printf("      autosave: colour edited while holding the pad -> file rewritten %.0f ms after the last turn (%.14s -> %.14s)\n", waited, c0 ? c0 : "?", c1 ? c1 : "?");
+            CHECK(waited > 1300.0 && waited < 2200.0 && c0 && c1 && strncmp(c0, c1, 12), "autosave: any edit is written about 1.5 s after the last operation, without switching patches or closing a screen");
+        }
+        API->destroy_instance(inst); inst = 0;
+        fxm_bank_set_user_root_test(0);
+        fxm_bank_set_flat_test(1);
+        #undef B_MOD
+        #undef B_USER
+        #undef ST
+    }
+
+    /* ==== v1.10.0 Phase 4: 命名画面 (SPEC §6) ==== */
+    {
+        #define B_MOD  "./v1100p4/mod"
+        #define B_USER "./v1100p4/user/banks/User"
+        static char b[16384]; char bk[256];
+        #define ST() API->get_param(inst, "status", b, sizeof b)
+        #define SYS_OPEN() do { midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0); } while (0)
+        int exists(const char *path) { return access(path, F_OK) == 0; }
+        const char *bank(void) { API->get_param(inst, "bank", bk, sizeof bk); return bk; }
+        void mkbank(const char *root, const char *name, int r) {
+            char cmd[700]; snprintf(cmd, sizeof cmd, "mkdir -p '%s/%s/patches'", root, name); if (system(cmd) != 0) { }
+            snprintf(cmd, sizeof cmd, "%s/%s/patches/01.txt", root, name); FILE *f = fopen(cmd, "w");
+            if (f) { fprintf(f, "# p\nversion 3\nused 1\nmodified 1\ncolor %d 2 3\nrow 0\n  fx -\n  range -1 -1\n  p volume 1.0 1.0\n", r); fclose(f); }
+        }
+        /* status の name から 1 項目 (文字列は out へ、数値は戻り値) */
+        int nm_int(const char *key) { ST(); const char *n = strstr(b, "\"name\":{"); if (!n) return -999; char k[24]; snprintf(k, sizeof k, "\"%s\":", key); const char *q = strstr(n, k); return q ? atoi(q + strlen(k)) : -999; }
+        const char *nm_str(const char *key) { static char o[4][64]; static int w = 0; char *out = o[w++ & 3]; out[0] = 0; ST();
+            const char *n = strstr(b, "\"name\":{"); if (!n) return out; char k[24]; snprintf(k, sizeof k, "\"%s\":\"", key); const char *q = strstr(n, k);
+            if (q) { q += strlen(k); const char *e = strchr(q, '"'); if (e && e - q < 63) { memcpy(out, q, (size_t)(e - q)); out[e - q] = 0; } } return out; }
+        int naming(void) { ST(); return strstr(b, "\"name\":{") != 0; }
+        void cell(int i) { int note = pad(i / 8, i % 8); midi3(0x90, note, 100, 0); midi3(0x80, note, 0, 0); }      /* セル i のパッド */
+        /* パッドで 1 文字打つ: その文字があるページまで "..." (セル 26) で送る */
+        int type_char(char c) {
+            if (c == ' ') { cell(28); return 1; }
+            for (int pg = 0; pg < 4; pg++) { const char *k = nm_str("k"); const char *q = c ? strchr(k, c) : 0; if (q) { cell((int)(q - k)); return 1; } cell(26); }
+            return 0;
+        }
+        int type_name(const char *t) { int ok = 1; for (; *t; t++) if (!type_char(*t)) ok = 0; return ok; }
+        void file_list(int i) {
+            ST(); if (strstr(b, "\"sys_menu\":1")) { midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0); }
+            SYS_OPEN(); sys_top(); sys_jog(-8); sys_click(); sys_jog(-8); sys_jog(i); sys_click(); ST(); ST();
+        }
+        const char *list_item(void) {
+            static char out[64]; out[0] = 0; ST();
+            const char *l = strstr(b, "\"list\":{"); if (!l) return out;
+            const char *sp = strstr(l, "\"sel\":"); const char *it = strstr(l, "\"items\":[");
+            if (!sp || !it) return out;
+            int sel = atoi(sp + 6); const char *q = it + 9;
+            for (int i = 0; i < sel && q && *q == '"'; i++) { q = strchr(q + 1, '"'); if (q) q++; if (q && *q == ',') q++; }
+            if (q && *q == '"') { const char *e = strchr(q + 1, '"'); if (e && e - q - 1 < 63) { memcpy(out, q + 1, (size_t)(e - q - 1)); out[e - q - 1] = 0; } }
+            return out;
+        }
+        int list_goto(const char *name) {
+            sys_jog(-80);
+            for (int i = 0; i < 80; i++) { const char *it = list_item(); while (*it == ' ' || *it == '*') it++; if (!strncmp(it, name, 19)) return 1; sys_jog(1); }
+            return 0;
+        }
+        void settle(void) { ST(); run_blocks(3, 0); ST(); ST(); }
+
+        fxm_bank_set_flat_test(0);
+        fxm_bank_set_user_root_test(B_USER);
+        if (system("rm -rf ./v1100p4 && mkdir -p " B_MOD "/banks/Factory " B_USER) != 0) { }
+        mkbank(B_MOD "/banks/Factory", "Factory01", 235);
+        mkbank(B_USER, "Main", 50); mkbank(B_USER, "Old Name", 51); mkbank(B_USER, "ABCDEFGHIJKLMNOPQRSTUVWXY", 52);   /* 25 文字 (手で置いたフォルダ) */
+        { FILE *f = fopen(B_MOD "/settings.txt", "w"); if (f) { fprintf(f, "bank User/Main\n"); fclose(f); } }
+        g_hbeat = -1.0;
+        inst = API->create_instance(B_MOD, "{}");
+        API->set_param(inst, "seq_follow_host", "0"); API->set_param(inst, "bpm", "120"); API->set_param(inst, "jog_click_cc", "3");
+        run_blocks(10, 0);
+
+        ST(); int pa_before = strstr(b, "\"patch_active\":1") != 0;
+        /* --- 開く: <Save to New> → 命名画面。空の名前、小文字のページ、カーソルは左上 --- */
+        file_list(1); list_goto("<Save to New>"); sys_click(); ST();
+        CHECK(naming() && strstr(b, "\"name\":{\"t\":\"Save to New\",\"s\":\"\",\"pg\":0,\"lbl\":\"abc\",\"k\":\"abcdefghijklmnopqrstuvwxyz\",\"cur\":0}") && strstr(b, "\"dlg\"") == 0,
+              "naming: <Save to New> opens the naming screen (empty name, page a-z, cursor on the first cell)");
+        /* --- ジョグ: 左上から右へ、行末で次の行。space は 1 つ。両端で止まる --- */
+        sys_jog(1); int c1 = nm_int("cur"); sys_jog(8); int c9 = nm_int("cur"); sys_jog(16); int c25 = nm_int("cur");
+        sys_jog(1); int c26 = nm_int("cur"); sys_jog(1); int c27 = nm_int("cur"); sys_jog(1); int c30 = nm_int("cur"); sys_jog(1); int c31 = nm_int("cur");
+        sys_jog(5); int c_end = nm_int("cur");
+        sys_jog(-2); int b27 = nm_int("cur"); sys_jog(-2); int b25 = nm_int("cur"); sys_jog(-80); int b0 = nm_int("cur");
+        CHECK(c1 == 1 && c9 == 9 && c25 == 25 && c26 == 26 && c27 == 27 && c30 == 30 && c31 == 31 && c_end == 31 && b27 == 27 && b25 == 25 && b0 == 0,
+              "naming: the jog walks the cells left to right, row by row; space (3 cells) is one stop; it stops at both ends");
+        /* --- 入力: ジョグ押し込み = カーソルのセル / パッド = そのセル (カーソルは動かない) --- */
+        sys_jog(12); sys_click();                                   /* m */
+        cell(24);                                                   /* y (パッド) */
+        int cur_moved = nm_int("cur") == 24;                        /* パッドで入力するとカーソルもそのセルへ (ユーザー指定) */
+        cell(28); int cur_sp = nm_int("cur") == 27; cell(27); cell(29);   /* space の 3 セルはどれも同じキー (カーソルは 27) */
+        cell(1);                                                    /* b */
+        sys_click();                                                /* カーソルは b にいるので、押し込みでもう 1 つ b */
+        CHECK(!strcmp(nm_str("s"), "my   bb") && cur_moved && cur_sp && nm_int("cur") == 1,
+              "naming: a jog press enters the cell under the cursor; a pad enters its own cell and moves the cursor there; all three space pads enter a space");
+        /* --- 削除 --- */
+        cell(30); cell(30); cell(30); cell(30); cell(30); int del4 = !strcmp(nm_str("s"), "my") && nm_int("cur") == 30;
+        for (int i = 0; i < 5; i++) cell(30);
+        CHECK(del4 && nm_str("s")[0] == 0 && naming(), "naming: <- deletes one character at a time and does nothing on an empty name");
+        /* --- ページ: "..." で次へ (巡回)。Shift + ジョグでも (右 = 次 / 左 = 前) --- */
+        cell(26); int p1 = nm_int("pg") == 1 && !strcmp(nm_str("lbl"), "ABC") && !strcmp(nm_str("k"), "ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        cell(26); int p2 = nm_int("pg") == 2 && !strcmp(nm_str("lbl"), "123") && !strcmp(nm_str("k"), "0123456789                ");
+        cell(26); int p3 = nm_int("pg") == 3 && !strcmp(nm_str("lbl"), "#+=") && !strcmp(nm_str("k"), "-_.()[]{}+=&%$#@!~^',;    ");
+        cell(26); int p0 = nm_int("pg") == 0;
+        midi3(0xB0, 49, 127, 0); sys_jog(-1); int sl = nm_int("pg"); sys_jog(1); sys_jog(1); int sr = nm_int("pg"); sys_jog(3); int sr3 = nm_int("pg"); midi3(0xB0, 49, 0, 0);
+        { const char *sy = "-_.()[]{}+=&%$#@!~^',;"; int no_forbidden = 1; for (const char *q = "/\\:*?\"<>|"; *q; q++) if (strchr(sy, *q)) no_forbidden = 0;
+          CHECK(p1 && p2 && p3 && p0 && sl == 3 && sr == 1 && sr3 == 0 && no_forbidden && naming(),
+                "naming: four pages (a-z / A-Z / 0-9 / 22 symbols, none of the forbidden characters); ... and Shift + jog turn the page and wrap"); }
+        /* 空のセル: ジョグは飛ばす / パッドは何も入力しない / ページを替えてカーソルが空のセルになったら最後の文字へ */
+        sys_jog(-80); sys_jog(20); int at20 = nm_int("cur");
+        midi3(0xB0, 49, 127, 0); sys_jog(2); midi3(0xB0, 49, 0, 0);                                  /* → 123 */
+        int clamp9 = nm_int("pg") == 2 && nm_int("cur") == 9;
+        sys_jog(1); int skip26 = nm_int("cur") == 26; sys_jog(-1); int back9 = nm_int("cur") == 9;
+        cell(15); cell(25); int empty_noop = nm_str("s")[0] == 0 && nm_int("cur") == 9;      /* 空のセルのパッド: 入力もカーソルの移動もしない */
+        CHECK(at20 == 20 && clamp9 && skip26 && back9 && empty_noop, "naming: empty cells are skipped by the jog and enter nothing; turning the page moves a cursor on an empty cell to the last character");
+        /* --- 名前の規則: 先頭の "." は入らない / 21 文字目は入らない / 空・空白だけでは確定できない --- */
+        cell(26);                                                                                    /* → #+= */
+        cell(2); int dot_first = nm_str("s")[0] == 0;                                                /* "." */
+        type_char('a'); type_char('.'); int dot_later = !strcmp(nm_str("s"), "a.");
+        cell(30); cell(30);
+        cell(31); settle(); int ok_empty = naming() && strstr(b, "\"dlg\"") == 0;
+        cell(28); cell(28); cell(31); settle(); int ok_spaces = naming() && strstr(b, "\"dlg\"") == 0 && !strcmp(nm_str("s"), "  ");
+        cell(30); cell(30);
+        int typed = type_name("1234567890abcdefghijXYZ");
+        CHECK(dot_first && dot_later && ok_empty && ok_spaces && typed && !strcmp(nm_str("s"), "1234567890abcdefghij"),
+              "naming: a leading dot is not entered; OK does nothing on an empty or all-space name; the 21st character is not entered");
+        /* --- 命名中はパッドがパンチインにならない --- */
+        ST(); int pa = (strstr(b, "\"patch_active\":1") != 0) == pa_before && strstr(b, "\"patch\":0,") != 0;   /* 30 回以上パッドを押したが、パッチも ON / OFF も変わっていない */
+        /* --- パッドの LED: 文字 = 白 / ... = 黄 / space = 緑 / <- = 青 / OK = 赤 / 空のセル = 消灯 --- */
+        {
+            int led[32]; char lb[512];
+            void read_leds(void) { run_blocks(40, 0); API->get_param(inst, "leds", lb, sizeof lb); const char *q = lb; for (int i = 0; i < 32; i++) { led[i] = atoi(q); q = strchr(q, ','); if (!q) break; q++; } }
+            int at(int c) { return led[fxm_pad_index(c / 8, c % 8)]; }
+            int W = 120, Y = fxm_rgb_to_palette(0xAB, 0xEA, 0x29), G = fxm_rgb_to_palette(0xFF, 0xBF, 0x46), Bl = fxm_rgb_to_palette(0x50, 0xAB, 0xCA), Rd = fxm_rgb_to_palette(0xEA, 0x5B, 0x50);
+            for (int i = 0; i < 4 && nm_int("pg") != 0; i++) cell(26);
+            read_leds();
+            int abc_ok = 1; for (int i = 0; i < 26; i++) if (at(i) != W) abc_ok = 0;
+            int fixed_ok = at(26) == Y && at(27) == G && at(28) == G && at(29) == G && at(30) == Bl && at(31) == Rd;
+            cell(26); cell(26); read_leds();                                                         /* 123 */
+            int num_ok = 1; for (int i = 0; i < 26; i++) if (at(i) != (i < 10 ? W : 0)) num_ok = 0;
+            int distinct = W != Y && W != G && W != Bl && W != Rd && Y != G && Y != Bl && Y != Rd && G != Bl && G != Rd && Bl != Rd && Y && G && Bl && Rd;
+            printf("      naming LEDs (palette numbers): characters %d (white), ... %d (green), space %d (yellow), <- %d (blue), OK %d (red), empty 0\n", W, Y, G, Bl, Rd);
+            { const int want[4][3] = { { 0xAB, 0xEA, 0x29 }, { 0xFF, 0xBF, 0x46 }, { 0x50, 0xAB, 0xCA }, { 0xEA, 0x5B, 0x50 } }; const int got[4] = { Y, G, Bl, Rd }; const char *nm4[4] = { "...", "space", "<-", "OK" };
+              for (int i = 0; i < 4; i++) printf("        %-5s wanted #%02X%02X%02X -> palette %3d = #%02X%02X%02X\n", nm4[i], want[i][0], want[i][1], want[i][2], got[i],
+                                                 fxm_palette_rgb[got[i]][0], fxm_palette_rgb[got[i]][1], fxm_palette_rgb[got[i]][2]); }
+            CHECK(pa && abc_ok && fixed_ok && num_ok && distinct && fixed_ok,
+                  "naming: pads are keys (no punch-in) and light white for characters, green ..., yellow space, blue <-, red OK; empty cells are off");
+            /* --- Back = キャンセル: 一覧へ戻り、何も作られない。パッドの LED も元の表示へ戻る --- */
+            sys_back(); ST(); int lv; sys_state(&lv, 0, 0, 0);
+            read_leds();
+            CHECK(!naming() && lv == 2 && !strcmp(list_item(), "  <Save to New>") && !exists(B_USER "/1234567890abcdefghij") && !(at(26) == Y && at(30) == Bl && at(31) == Rd),
+                  "naming: Back cancels (back at the list, nothing saved) and the pads return to their normal display");
+        }
+        /* --- OK → 確認 → 作成。確認ダイアログが出ている間、パッドは入力にならない --- */
+        sys_click(); type_name("  Live-2026 (a)  "); cell(31); ST();
+        int ask = strstr(b, "\"dlg\":{\"t\":1,\"sel\":0,\"msg\":[\"Save as\",\"Live-2026 (a)?\",\"\"]}") != 0;
+        cell(0); cell(31); ST(); int dlg_kept = strstr(b, "\"dlg\":{\"t\":1,\"sel\":0") != 0;
+        sys_jog(1); sys_click(); settle();
+        CHECK(ask && dlg_kept && !naming() && !strncmp(bank(), "User/Live-2026 (a) ro=0", 23) && exists(B_USER "/Live-2026 (a)/patches/01.txt") && strstr(b, "\"bank_done\":\"Bank Saved!\""),
+              "naming: OK -> confirm (the name is trimmed) -> the new bank is saved and becomes current; pads enter nothing while the dialog is up");
+        /* --- Rename: 既存名が入った状態で開く。書き換えて OK (同名が無ければ確認なし) --- */
+        file_list(2); list_goto("Old Name"); sys_click(); ST();
+        int pre = strstr(b, "\"name\":{\"t\":\"Rename\",\"s\":\"Old Name\",\"pg\":0,\"lbl\":\"abc\"") != 0 && nm_int("cur") == 0;
+        for (int i = 0; i < 4; i++) cell(30);
+        type_name("Tune"); int edited = !strcmp(nm_str("s"), "Old Tune");
+        cell(31); settle();
+        CHECK(pre && edited && !naming() && exists(B_USER "/Old Tune/patches/01.txt") && !exists(B_USER "/Old Name") && strstr(b, "\"bank_done\":\"Bank Renamed!\""),
+              "naming: Rename opens with the current name; editing it and OK renames the bank");
+        /* 20 文字を超える既存名 (手で置いたフォルダ) は先頭 20 文字だけ入れて開く */
+        file_list(2); list_goto("ABCDEFGHIJKLMNOPQRSTUVWXY"); sys_click();
+        int pre20 = !strcmp(nm_str("s"), "ABCDEFGHIJKLMNOPQRST");
+        cell(31); settle();
+        CHECK(pre20 && exists(B_USER "/ABCDEFGHIJKLMNOPQRST/patches/01.txt") && !exists(B_USER "/ABCDEFGHIJKLMNOPQRSTUVWXY"),
+              "naming: a longer existing name is opened with its first 20 characters");
+        /* --- Factory の Load → OK → 命名 → 確認 → User バンクとして保存してロード --- */
+        file_list(0); list_goto("Factory01"); sys_click(); sys_jog(1); sys_click(); ST();
+        int fac_name = strstr(b, "\"name\":{\"t\":\"Save to New\",\"s\":\"\"") != 0;
+        type_name("My Copy"); sys_jog(80); sys_click(); ST();                                        /* ジョグで OK のセルへ → 押し込み */
+        int fac_ask = strstr(b, "\"msg\":[\"Save as\",\"My Copy?\",\"\"]") != 0;
+        sys_jog(1); sys_click(); settle();
+        ST(); const char *cq = strstr(b, "\"col\":["); int colf = cq ? atoi(cq + 7) : -1;
+        CHECK(fac_name && fac_ask && !strncmp(bank(), "User/My Copy ro=0", 17) && colf == 235 && strstr(b, "\"bank_done\":\"Bank Saved!\""),
+              "naming: Factory -> OK -> name (the jog reaches OK) -> confirm -> saved as a User bank and loaded");
+        /* --- ほかのボタン: 命名画面ごと System Settings を閉じる。何も作られない --- */
+        file_list(1); list_goto("<Save to New>"); sys_click(); type_name("Zz");
+        midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0); settle();
+        int closed = strstr(b, "\"sys_menu\":0") != 0 && !exists(B_USER "/Zz");
+        SYS_OPEN(); ST(); int reopened_clean = !naming() && strstr(b, "\"dlg\"") == 0;
+        midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
+        /* 閉じた後のパッドは普通に働く (Patch Mode でパッチ選択) */
+        ST(); if (!strstr(b, "\"patch_mode\":1")) { session_tap(); ST(); }
+        midi3(0x90, pad(0, 2), 100, 0); run_blocks(4, 0); midi3(0x80, pad(0, 2), 0, 0); ST();
+        CHECK(closed && reopened_clean && strstr(b, "\"patch\":2,") != 0, "naming: any other button closes System Settings together with the naming screen; pads then work normally again");
+        API->destroy_instance(inst); inst = 0;
+        fxm_bank_set_user_root_test(0);
+        fxm_bank_set_flat_test(1);
+        #undef B_MOD
+        #undef B_USER
+        #undef ST
+        #undef SYS_OPEN
+    }
+
+    /* ==== v1.10.0 Phase 5: サンプルの 3 ルート (bank / user / factory) と user/ の自動取り込み (SPEC §8) ==== */
+    {
+        #define B_MOD  "./v1100p5/mod"
+        #define B_USER "./v1100p5/user/banks/User"
+        #define S_USER "./v1100p5/usmp"
+        #define S_FACT "./v1100p5/fsmp"
+        static char b[16384]; char bk[256], dg[256];
+        #define ST() API->get_param(inst, "status", b, sizeof b)
+        #define SYS_OPEN() do { midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0); } while (0)
+        int exists(const char *path) { return access(path, F_OK) == 0; }
+        const char *bank(void) { API->get_param(inst, "bank", bk, sizeof bk); return bk; }
+        int diag(const char *key) { API->get_param(inst, "bank_diag", dg, sizeof dg); const char *q = strstr(dg, key); return q ? atoi(q + strlen(key)) : -999; }
+        double now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6; }
+        void slurp(const char *path, char *out, int n) { out[0] = 0; FILE *f = fopen(path, "r"); if (f) { size_t r = fread(out, 1, (size_t)n - 1, f); out[r] = 0; fclose(f); } }
+        /* 16bit モノラルの短い WAV (中身は freq の正弦波。ファイルごとに違う音にして、取り違えを cmp で見分ける) */
+        void mkwav(const char *path, int freq) {
+            char cmd[600]; snprintf(cmd, sizeof cmd, "mkdir -p \"$(dirname '%s')\"", path); if (system(cmd) != 0) { }
+            FILE *f = fopen(path, "wb"); if (!f) return;
+            int n = 4000; unsigned dl = (unsigned)n * 2, rl = 36 + dl; unsigned char h[44] = { 'R','I','F','F', 0,0,0,0, 'W','A','V','E','f','m','t',' ', 16,0,0,0, 1,0, 1,0, 0x44,0xAC,0,0, 0x88,0x58,1,0, 2,0, 16,0, 'd','a','t','a', 0,0,0,0 };
+            h[4] = rl & 255; h[5] = (rl >> 8) & 255; h[6] = (rl >> 16) & 255; h[7] = (rl >> 24) & 255; h[40] = dl & 255; h[41] = (dl >> 8) & 255; h[42] = (dl >> 16) & 255; h[43] = (dl >> 24) & 255;
+            fwrite(h, 1, 44, f);
+            for (int i = 0; i < n; i++) { short v = (short)(12000.0 * sin(2 * M_PI * freq * i / 44100.0)); fwrite(&v, 2, 1, f); }
+            fclose(f);
+        }
+        /* バンクのパッチ NN: 行 1 に Sampler、Sample は名前で指定 */
+        void mkpatch(const char *root, const char *bankname, int nn, const char *sample) {
+            char cmd[700]; snprintf(cmd, sizeof cmd, "mkdir -p '%s/%s/patches'", root, bankname); if (system(cmd) != 0) { }
+            snprintf(cmd, sizeof cmd, "%s/%s/patches/%02d.txt", root, bankname, nn); FILE *f = fopen(cmd, "w");
+            if (f) { fprintf(f, "# p\nversion 3\nused 1\nmodified 1\ncolor %d 2 3\nrow 0\n  fx -\n  range -1 -1\n  p volume 1.0 1.0\nrow 1\n  fx euclidsampler\n  range 0 7\n  c sample 0.000000\n  file sample %s\n  c mode 0.000000\n  p pitch 0.500000 0.500000\n  p decay 1.000000 1.000000\n  p volume 1.000000 1.000000\n", 60 + nn, sample); fclose(f); }
+        }
+        /* そのバンクのパッチ NN のファイルに書かれている Sample の名前 */
+        const char *saved(const char *bankname, int nn) {
+            static char o[4][128]; static int w = 0; char *out = o[w++ & 3]; out[0] = 0;
+            char path[400], txt[4096]; snprintf(path, sizeof path, B_USER "/%s/patches/%02d.txt", bankname, nn); slurp(path, txt, sizeof txt);
+            const char *q = strstr(txt, "file sample "); if (q) { q += 12; const char *e = strchr(q, '\n'); if (e && e - q < 127) { memcpy(out, q, (size_t)(e - q)); out[e - q] = 0; } }
+            return out;
+        }
+        void names_now(char *out, int n) { out[0] = 0; int c = sfx_smp_count_in(SFX_SMP_CUR), o = 0; for (int i = 0; i < c; i++) { char nm[128]; sfx_smp_key_in(SFX_SMP_CUR, c > 1 ? (float)i / (float)(c - 1) : 0.f, nm, sizeof nm); o += snprintf(out + o, (size_t)(n - o), "%s%s", i ? " " : "", nm); } }
+        void menu_close(void) { ST(); if (strstr(b, "\"sys_menu\":1")) { midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0); } }
+        void file_list(int i) { menu_close(); SYS_OPEN(); sys_top(); sys_jog(-8); sys_click(); sys_jog(-8); sys_jog(i); sys_click(); ST(); ST(); }
+        const char *list_item(void) {
+            static char out[64]; out[0] = 0; ST();
+            const char *l = strstr(b, "\"list\":{"); if (!l) return out;
+            const char *sp = strstr(l, "\"sel\":"); const char *it = strstr(l, "\"items\":[");
+            if (!sp || !it) return out;
+            int sel = atoi(sp + 6); const char *q = it + 9;
+            for (int i = 0; i < sel && q && *q == '"'; i++) { q = strchr(q + 1, '"'); if (q) q++; if (q && *q == ',') q++; }
+            if (q && *q == '"') { const char *e = strchr(q + 1, '"'); if (e && e - q - 1 < 63) { memcpy(out, q + 1, (size_t)(e - q - 1)); out[e - q - 1] = 0; } }
+            return out;
+        }
+        int list_goto(const char *name) { sys_jog(-80); for (int i = 0; i < 80; i++) { const char *it = list_item(); while (*it == ' ' || *it == '*') it++; if (!strcmp(it, name)) return 1; sys_jog(1); } return 0; }
+        void settle(void) { ST(); run_blocks(3, 0); ST(); ST(); }
+        void idle(void) { for (int i = 0; i < 400; i++) { run_blocks(8, 0); ST(); } }             /* 約 9 秒ぶん: 遅延保存 + 取り込み */
+        void load_bank(const char *name) { file_list(0); list_goto(name); sys_click(); settle(); menu_close(); for (int i = 0; i < 60; i++) ST(); }
+        void save_all(void) { file_list(1); char cur[64]; snprintf(cur, sizeof cur, "%s", bank() + 5); char *sp = strstr(cur, " ro="); if (sp) *sp = 0; list_goto(cur); sys_click(); sys_jog(1); sys_click(); settle(); settle(); menu_close(); }
+        /* パッチ nn (1 起点) の Sample を notches だけ回す (Common 画面の K2) → 画面を閉じてパッチを替える (= 保存要求) */
+        void reselect(int nn, int notches) {
+            menu_close(); to_edit_mode();
+            char v[8]; snprintf(v, sizeof v, "%d", nn - 1); API->set_param(inst, "patch", v); run_blocks(20, 0); for (int i = 0; i < 6; i++) ST();
+            midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(1), 127, 0); midi3(0xB0, trk(1), 0, 0); midi3(0xB0, 49, 0, 0); run_blocks(2, 0);
+            for (int i = 0; i < abs(notches); i++) midi3(0xB0, 72, notches > 0 ? 1 : 127, 0);
+            run_blocks(4, 0);
+            midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(1), 127, 0); midi3(0xB0, trk(1), 0, 0); midi3(0xB0, 49, 0, 0); run_blocks(2, 0);
+            snprintf(v, sizeof v, "%d", nn == 1 ? 1 : 0); API->set_param(inst, "patch", v); run_blocks(20, 0);
+        }
+        /* パッチ nn を Patch Mode で押さえて鳴らし、出力の RMS を返す (入力は無音) */
+        double play_rms(int nn) {
+            menu_close(); ST(); if (!strstr(b, "\"patch_mode\":1")) { session_tap(); ST(); }
+            for (int i = 0; i < 40; i++) midi3(0xB0, 78, 3, 0);
+            for (int i = 0; i < 40; i++) ST();
+            int note = pad((nn - 1) / 8, (nn - 1) % 8);
+            midi3(0x90, note, 100, 0); run_blocks(1, 0); ST();
+            /* Toggle で既に ON だったパッチは、押すと OFF になる。そのときは押し直す */
+            if (strstr(b, "\"patch_active\":0")) { midi3(0x80, note, 0, 0); run_blocks(2, 0); midi3(0x90, note, 100, 0); }
+            double acc = 0; long n = 0; int16_t buf[256];
+            for (int blk = 0; blk < 40; blk++) { memset(buf, 0, sizeof buf); API->process_block(inst, buf, 128); for (int i = 0; i < 128; i++) { acc += (double)buf[2 * i] * buf[2 * i]; n++; } }
+            midi3(0x80, note, 0, 0); run_blocks(40, 0);
+            printf("      play P%02d: rms %.0f\n", nn, sqrt(acc / (double)n));
+            return sqrt(acc / (double)n);
+        }
+        char nl[2048];
+
+        fxm_bank_set_flat_test(0);
+        fxm_bank_set_user_root_test(B_USER);
+        if (system("rm -rf ./v1100p5 && mkdir -p " B_MOD "/banks/Factory " B_USER " " S_USER " " S_FACT) != 0) { }
+        dsm_set_dirs_test(S_USER, S_FACT);
+        mkwav(S_USER "/kick/a.wav", 300); mkwav(S_USER "/z.wav", 400); mkwav(S_USER "/y.wav", 450); mkwav(S_USER "/w.wav", 470); mkwav(S_FACT "/f1.wav", 500);
+        mkwav(B_USER "/Main/samples/b1.wav", 600); mkwav(B_USER "/Main/samples/sub/b2.wav", 700);
+        mkwav(B_USER "/Other/samples/o1.wav", 800);
+        mkpatch(B_USER, "Main", 1, "bank/b1.wav"); mkpatch(B_USER, "Main", 2, "user/z.wav"); mkpatch(B_USER, "Main", 3, "factory/f1.wav");
+        mkpatch(B_USER, "Main", 4, "bank/missing.wav"); mkpatch(B_USER, "Main", 5, "user/z.wav");
+        mkpatch(B_USER, "Other", 1, "bank/o1.wav"); mkpatch(B_USER, "Other", 2, "user/z.wav");
+        mkpatch(B_MOD "/banks/Factory", "Factory01", 1, "user/y.wav"); mkpatch(B_MOD "/banks/Factory", "Factory01", 2, "factory/f1.wav");
+        if (system("cp -r " B_MOD "/banks ./v1100p5/factory_orig") != 0) { }
+        { FILE *f = fopen(B_MOD "/settings.txt", "w"); if (f) { fprintf(f, "bank User/Main\n"); fclose(f); } }
+        g_hbeat = -1.0;
+        inst = API->create_instance(B_MOD, "{}");
+        API->set_param(inst, "seq_follow_host", "0"); API->set_param(inst, "bpm", "120"); API->set_param(inst, "jog_click_cc", "3");
+        run_blocks(10, 0);
+
+        /* --- 一覧: bank → user → factory の順 --- */
+        names_now(nl, sizeof nl);
+        printf("      sample list (bank Main): %s\n", nl);
+        CHECK(!strcmp(nl, "bank/b1.wav bank/sub/b2.wav user/kick/a.wav user/w.wav user/y.wav user/z.wav factory/f1.wav"),
+              "samples: the list is bank/ (the current bank's samples/), then user/, then factory/");
+        /* 画面の一覧 (Common 画面で Sample のノブに触れる) も bank/ が先頭 */
+        to_edit_mode(); API->set_param(inst, "patch", "0"); run_blocks(20, 0); for (int i = 0; i < 6; i++) ST();
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(1), 127, 0); midi3(0xB0, trk(1), 0, 0); midi3(0xB0, 49, 0, 0); run_blocks(2, 0);
+        midi3(0x90, 1, 100, 0); run_blocks(2, 0); ST();
+        { const char *l = strstr(b, "\"list\":{"); printf("      on screen: %.150s\n", l ? l : "(no list)");
+          CHECK(l && strstr(l, "\"items\":[\"bank/\",\" b1\",\"bank/sub/\",\" b2\",\"user/kick/\",\" a\",\"user/\""), "samples: the Sample list on screen shows bank/ above user/ and factory/"); }
+        midi3(0x80, 1, 0, 0);
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(1), 127, 0); midi3(0xB0, trk(1), 0, 0); midi3(0xB0, 49, 0, 0); run_blocks(2, 0);
+        /* --- 読み込み: 名前で引く。無い名前は一覧の先頭 (bank → user → factory で最初のもの) --- */
+        save_all();
+        CHECK(!strcmp(saved("Main", 1), "bank/b1.wav") && !strcmp(saved("Main", 2), "user/z.wav") && !strcmp(saved("Main", 3), "factory/f1.wav") && !strcmp(saved("Main", 4), "bank/b1.wav"),
+              "samples: patches keep bank/ user/ factory/ references by name; a missing sample falls back to the top of the list");
+        double r1 = play_rms(1);
+        CHECK(r1 > 100.0, "samples: a bank/ sample plays");
+
+        /* --- 選び直して保存: user/ のサンプルはバンクへ取り込まれ、参照が bank/ に替わる。既にあれば上書き --- */
+        mkwav(B_USER "/Main/samples/kick/a.wav", 999);                               /* 同名の別のファイルを先に置いておく */
+        { char sd[400]; snprintf(sd, sizeof sd, "%s", B_USER "/Main/samples"); }
+        load_bank("Other"); load_bank("Main");                                       /* 一覧に bank/kick/a.wav を載せる */
+        names_now(nl, sizeof nl);
+        int pre_list = strstr(nl, "bank/kick/a.wav") != 0;
+        /* P02: user/z.wav → 3 つ上 = user/kick/a.wav */
+        reselect(2, -3);
+        idle();
+        names_now(nl, sizeof nl);
+        int same = system("cmp -s " S_USER "/kick/a.wav " B_USER "/Main/samples/kick/a.wav") == 0;
+        printf("      import on save: P02 file says \"%s\"; bank copy identical to the user file %d; user file still there %d\n", saved("Main", 2), same, exists(S_USER "/kick/a.wav"));
+        CHECK(pre_list && !strcmp(saved("Main", 2), "bank/kick/a.wav") && same && exists(S_USER "/kick/a.wav") && !exists(B_USER "/Main/samples/z.wav"),
+              "import: re-selecting a user/ sample and saving copies it into the bank (sub-folder kept, an existing file is overwritten) and the patch now refers to bank/");
+        save_all();
+        CHECK(!strcmp(saved("Main", 1), "bank/b1.wav") && !strcmp(saved("Main", 2), "bank/kick/a.wav") && !strcmp(saved("Main", 3), "factory/f1.wav") && !strcmp(saved("Main", 5), "user/z.wav"),
+              "import: the other patches still point at the same samples (a user/ reference that was not re-selected stays user/)");
+        /* 一覧に無かったファイルの取り込み: 一覧が 1 つ増える。ほかのパッチの参照はずれない */
+        reselect(5, -1);                                                             /* user/z.wav → user/y.wav */
+        idle();
+        names_now(nl, sizeof nl);
+        printf("      sample list after importing y.wav: %s\n", nl);
+        save_all();
+        CHECK(!strcmp(nl, "bank/b1.wav bank/kick/a.wav bank/sub/b2.wav bank/y.wav user/kick/a.wav user/w.wav user/y.wav user/z.wav factory/f1.wav") &&
+              !strcmp(saved("Main", 5), "bank/y.wav") && !strcmp(saved("Main", 1), "bank/b1.wav") && !strcmp(saved("Main", 2), "bank/kick/a.wav") && !strcmp(saved("Main", 3), "factory/f1.wav") &&
+              system("cmp -s " S_USER "/y.wav " B_USER "/Main/samples/y.wav") == 0,
+              "import: a newly imported file joins the bank/ part of the list, and every other patch keeps its own sample");
+        double r5 = play_rms(5);
+        CHECK(r5 > 100.0, "import: the imported bank/ sample plays");
+        /* 実機報告 (2026-12-04): Common 画面で選んだだけ (画面を閉じない・パッチも替えない) でも、回し終えて 1.5 秒ほどで取り込まれる。
+         * P01: bank/b1.wav → 5 つ下 = user/w.wav */
+        {
+            menu_close(); to_edit_mode(); API->set_param(inst, "patch", "0"); run_blocks(20, 0); for (int i = 0; i < 6; i++) ST();
+            idle();                                                                   /* 前の操作の保存要求が残っていない状態から始める (実機と同じ条件) */
+            midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(1), 127, 0); midi3(0xB0, trk(1), 0, 0); midi3(0xB0, 49, 0, 0); run_blocks(2, 0);
+            midi3(0x90, 1, 100, 0);                                                   /* K2 に触れたまま回す */
+            for (int i = 0; i < 5; i++) { midi3(0xB0, 72, 1, 0); run_blocks(20, 0); ST(); }
+            int early = exists(B_USER "/Main/samples/w.wav");                         /* 回している間はまだ取り込まない */
+            int blocks = 0; for (; blocks < 2000 && !exists(B_USER "/Main/samples/w.wav"); blocks += 8) { run_blocks(8, 0); ST(); }
+            double waited = blocks * 128.0 / 44.1;
+            for (int i = 0; i < 40; i++) { run_blocks(8, 0); ST(); }
+            ST(); int still_common = strstr(b, "\"common_row\":1") != 0;
+            const char *pv = strstr(b, "\"pvals\":["); char shown[80] = ""; if (pv) snprintf(shown, sizeof shown, "%.70s", pv);
+            names_now(nl, sizeof nl);
+            printf("      import without leaving the Common screen: copied %.0f ms after the last turn; P01 file says \"%s\"; screen %s\n", waited, saved("Main", 1), shown);
+            CHECK(!early && waited > 1300.0 && waited < 2500.0 && still_common && !strcmp(saved("Main", 1), "bank/w.wav") &&
+                  system("cmp -s " S_USER "/w.wav " B_USER "/Main/samples/w.wav") == 0 && strstr(nl, "bank/w.wav"),
+                  "import: selecting a user/ sample on the Common screen is enough - about 1.5 s after the last turn it is copied into the bank and the patch refers to bank/ (no need to close the screen or switch patches)");
+            /* カーソルは bank/ 側の同じファイルに移っている: 3 つ上が bank/b1.wav */
+            for (int i = 0; i < 3; i++) midi3(0xB0, 72, 127, 0);
+            midi3(0x80, 1, 0, 0);
+            idle();
+            CHECK(!strcmp(saved("Main", 1), "bank/b1.wav"), "import: after the copy the selection sits on the bank/ entry of the same file (three notches up is bank/b1.wav again)");
+            midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(1), 127, 0); midi3(0xB0, trk(1), 0, 0); midi3(0xB0, 49, 0, 0); run_blocks(2, 0);
+        }
+        /* factory/ のサンプルも、選び直したら取り込む (ユーザー指定 2026-12-04)。P04: bank/b1.wav → 一覧の最後 = factory/f1.wav */
+        reselect(4, 99);
+        idle();
+        names_now(nl, sizeof nl);
+        printf("      factory import: P04 file says \"%s\"; list: %s\n", saved("Main", 4), nl);
+        CHECK(!strcmp(saved("Main", 4), "bank/f1.wav") && system("cmp -s " S_FACT "/f1.wav " B_USER "/Main/samples/f1.wav") == 0 && exists(S_FACT "/f1.wav") &&
+              !strcmp(nl, "bank/b1.wav bank/f1.wav bank/kick/a.wav bank/sub/b2.wav bank/w.wav bank/y.wav user/kick/a.wav user/w.wav user/y.wav user/z.wav factory/f1.wav") &&
+              !strcmp(saved("Main", 3), "factory/f1.wav"),
+              "import: a re-selected factory/ sample is copied into the bank too and the patch refers to bank/ (a factory/ reference that was not re-selected stays factory/)");
+        /* 選び直していないパッチは、ほかの編集で保存されても取り込まない */
+        to_edit_mode(); API->set_param(inst, "patch", "2"); run_blocks(20, 0); for (int i = 0; i < 6; i++) ST();
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(1), 127, 0); midi3(0xB0, trk(1), 0, 0); midi3(0xB0, 49, 0, 0); run_blocks(2, 0);
+        midi3(0xB0, 73, 1, 0); run_blocks(4, 0);                                     /* K3 = Mode */
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(1), 127, 0); midi3(0xB0, trk(1), 0, 0); midi3(0xB0, 49, 0, 0); run_blocks(2, 0);
+        API->set_param(inst, "patch", "0"); run_blocks(20, 0); idle();
+        { char p3[4096]; slurp(B_USER "/Main/patches/03.txt", p3, sizeof p3);
+          CHECK(!strcmp(saved("Main", 3), "factory/f1.wav") && strstr(p3, "c mode 0.000000") == 0,
+                "import: editing another parameter of the Sampler (Mode) saves the patch but does not import its sample - only re-selecting the Sample does"); }
+        /* --- 取り込みの失敗: "Sample load err!" を出し、参照は user/ のまま --- */
+        reselect(3, -1);                                                             /* factory/f1.wav → user/z.wav */
+        if (system("rm -f " S_USER "/z.wav") != 0) { }
+        int err_seen = 0; for (int i = 0; i < 400 && !err_seen; i++) { run_blocks(8, 0); ST(); if (strstr(b, "\"bank_done\":\"Sample load err!\"")) err_seen = 1; }
+        idle();
+        CHECK(err_seen && !strcmp(saved("Main", 3), "user/z.wav") && !exists(B_USER "/Main/samples/z.wav"),
+              "import: when the copy fails, \"Sample load err!\" is shown and the reference stays user/");
+        mkwav(S_USER "/z.wav", 400);
+
+        /* --- バンクの切り替え: 一覧が次のバンクのものになる。前のバンクの未保存の編集は、前のバンクの名前で書かれる --- */
+        reselect(4, 2);                                                              /* P04: bank/f1.wav → 2 つ下 = bank/sub/b2.wav。保存を待たずにロード */
+        {
+            file_list(0); list_goto("Other"); sys_click();
+            double t0 = now_ms(); ST(); double t_stage = now_ms() - t0;
+            t0 = now_ms(); run_blocks(1, 0); double t_swap = now_ms() - t0;
+            ST(); ST(); menu_close(); for (int i = 0; i < 60; i++) ST();
+            names_now(nl, sizeof nl);
+            printf("      bank switch with samples: stage %.2f ms, swapping block %.3f ms; list (bank Other): %s\n", t_stage, t_swap, nl);
+        }
+        CHECK(!strncmp(bank(), "User/Other", 10) && !strcmp(nl, "bank/o1.wav user/kick/a.wav user/w.wav user/y.wav user/z.wav factory/f1.wav") && !strcmp(saved("Main", 4), "bank/sub/b2.wav"),
+              "bank switch: the sample list follows the bank, and an unsaved edit of the previous bank is written with that bank's sample name");
+        double ro = play_rms(1);
+        save_all();
+        CHECK(ro > 100.0 && !strcmp(saved("Other", 1), "bank/o1.wav") && !strcmp(saved("Other", 2), "user/z.wav"), "bank switch: the new bank's bank/ sample plays, and its patches keep their references");
+        /* 走行中のロード: 小節の頭で一覧ごと入れ替わる。入れ替えるブロックの時間を測る */
+        {
+            menu_close(); midi3(0xB0, 85, 127, 0); run_blocks(40, 0);
+            file_list(0); list_goto("Main"); sys_click(); ST();
+            int sw = diag("swaps="), guard = 0; double worst = 0;
+            while (diag("swaps=") == sw && guard++ < 4000) { double t0 = now_ms(); run_blocks(1, 0); double d = now_ms() - t0; if (d > worst) worst = d; }
+            menu_close(); midi3(0xB0, 85, 127, 0); run_blocks(8, 0); for (int i = 0; i < 60; i++) ST();
+            names_now(nl, sizeof nl);
+            printf("      bank switch while running: slowest block up to and including the swap %.3f ms (one block = 2.9 ms of audio)\n", worst);
+            CHECK(!strncmp(bank(), "User/Main", 9) && strstr(nl, "bank/b1.wav") == nl && worst < 2.9, "bank switch (running): the list is swapped at the bar head within the block's time budget");
+        }
+
+        /* --- Save to New: 残っている user/ のサンプルを新しいバンクへ取り込み、参照を bank/ に書き換える。元のバンクはそのまま --- */
+        file_list(1); list_goto("<Save to New>"); sys_click(); API->set_param(inst, "sys_name_test", "Copy1"); sys_jog(1); sys_click(); settle(); settle(); ST();
+        int saved_msg = strstr(b, "\"bank_done\":\"Bank Saved!\"") != 0;
+        names_now(nl, sizeof nl);
+        printf("      Save to New: P03 \"%s\" (was \"%s\" in Main); list now: %s\n", saved("Copy1", 3), saved("Main", 3), nl);
+        CHECK(saved_msg && !strncmp(bank(), "User/Copy1 ro=0", 15) && !strcmp(saved("Copy1", 3), "bank/z.wav") && !strcmp(saved("Main", 3), "user/z.wav") &&
+              system("cmp -s " S_USER "/z.wav " B_USER "/Copy1/samples/z.wav") == 0 && !exists(B_USER "/Main/samples/z.wav") &&
+              exists(B_USER "/Copy1/samples/sub/b2.wav") && !strcmp(saved("Copy1", 1), "bank/b1.wav") && !strcmp(saved("Copy1", 5), "bank/y.wav") && strstr(nl, "bank/z.wav"),
+              "Save to New: user/ samples still referenced are copied into the new bank and rewritten to bank/; the source bank is untouched");
+        /* 以後の編集は新しいバンクへ、新しいバンクの名前で保存される */
+        reselect(1, 2);                                                              /* bank/b1.wav → 2 つ下 (bank/kick/a.wav) */
+        idle();
+        CHECK(!strcmp(saved("Copy1", 1), "bank/kick/a.wav") && !strcmp(saved("Main", 1), "bank/b1.wav"), "Save to New: later edits are saved to the new bank with the right sample names");
+
+        /* --- Rename (カレント): bank/ のサンプルは新しいフォルダから読まれ、取り込みもそこへ入る --- */
+        file_list(2); list_goto("Copy1"); sys_click(); API->set_param(inst, "sys_name_test", "Copy2"); settle(); settle(); menu_close();
+        double rr = play_rms(1);
+        reselect(2, 99); reselect(2, -1);                                            /* P02 → 一覧の最後 (factory/f1) → 1 つ上 = user/z.wav … 既に bank/z.wav があるので上書き取り込み */
+        idle();
+        CHECK(!strncmp(bank(), "User/Copy2", 10) && rr > 100.0 && !exists(B_USER "/Copy1") && exists(B_USER "/Copy2/samples/z.wav") && !strcmp(saved("Copy2", 2), "bank/z.wav"),
+              "rename: after renaming the current bank its bank/ samples still play, and imports go to the renamed folder");
+
+        /* --- Factory を User バンクとして保存 (OK): user/ のサンプルを取り込む。Factory には書かない --- */
+        file_list(0); list_goto("Factory01"); sys_click(); sys_jog(1); sys_click(); API->set_param(inst, "sys_name_test", "FromF"); sys_jog(1); sys_click(); settle(); settle(); menu_close(); for (int i = 0; i < 60; i++) ST();
+        CHECK(!strncmp(bank(), "User/FromF ro=0", 15) && !strcmp(saved("FromF", 1), "bank/y.wav") && !strcmp(saved("FromF", 2), "bank/f1.wav") &&
+              system("cmp -s " S_USER "/y.wav " B_USER "/FromF/samples/y.wav") == 0 && system("cmp -s " S_FACT "/f1.wav " B_USER "/FromF/samples/f1.wav") == 0 &&
+              system("diff -r ./v1100p5/factory_orig " B_MOD "/banks > /dev/null") == 0,
+              "factory copy: saving a Factory bank as a User bank imports its user/ and factory/ samples into the copy; nothing is written under Factory");
+        API->destroy_instance(inst); inst = 0;
+
+        /* --- 初回シード: Factory01 のコピーでも同じ --- */
+        if (system("rm -rf " B_USER " " B_MOD "/settings.txt && mkdir -p " B_USER) != 0) { }
+        fxm_bank_set_time_test(86400L * 365 * 57);
+        inst = API->create_instance(B_MOD, "{}");
+        API->get_param(inst, "bank", bk, sizeof bk);
+        char seedname[64]; snprintf(seedname, sizeof seedname, "%s", bk + 5); { char *sp = strstr(seedname, " ro="); if (sp) *sp = 0; }
+        char sp1[400]; snprintf(sp1, sizeof sp1, B_USER "/%s/samples/y.wav", seedname);
+        char sp2[400]; snprintf(sp2, sizeof sp2, B_USER "/%s/samples/f1.wav", seedname);
+        CHECK(strstr(bk, "boot=2") && !strcmp(saved(seedname, 1), "bank/y.wav") && exists(sp1) && !strcmp(saved(seedname, 2), "bank/f1.wav") && exists(sp2) &&
+              system("diff -r ./v1100p5/factory_orig " B_MOD "/banks > /dev/null") == 0,
+              "seed: the first-run copy of Factory01 imports its user/ and factory/ samples too (the new bank is self-contained)");
+        API->destroy_instance(inst); inst = 0;
+        fxm_bank_set_time_test(0);
+        dsm_set_dirs_test(0, 0);
+        fxm_bank_set_user_root_test(0);
+        fxm_bank_set_flat_test(1);
+        #undef B_MOD
+        #undef B_USER
+        #undef S_USER
+        #undef S_FACT
+        #undef ST
+        #undef SYS_OPEN
+    }
+
+    /* ==== v1.10.0 Phase 6: Shift + Mute はどの画面からでも System Settings へ移る (ユーザー仕様) ====
+     * 元の画面 (FX Select / Morph Param Edit / Common / Looper Settings) の状態は消し、閉じても戻らない。
+     * 以前は元の画面を開いたまま重ねていて、System Settings の枠に元の画面の項目 (原音行の "Volume" など) が出ていた (実機報告) */
+    {
+        static char b[16384];
+        #define ST6() API->get_param(inst, "status", b, sizeof b)
+        #define SYS6() do { midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0); run_blocks(2, 0); } while (0)
+        #define SYS_TOP6 "\"pnames\":[\"File\",\"Audio\",\"MIDI\",\"Sequencer\"],\"pvals\":[\"\",\"\",\"\",\"\"],\"pnorm\":[]"
+        #define HOME6 "\"edit_row\":-1,\"edit_end\":0,\"common_row\":-1,\"fxsel_row\":-1"
+        #define IN_SYS6()  (strstr(b, "\"sys_menu\":1") && strstr(b, SYS_TOP6) && strstr(b, "\"sys\":[0,") && strstr(b, "\"common_row\":-1,\"fxsel_row\":-1") && strstr(b, "\"edit_row\":-1") && strstr(b, "\"loop_set\":0") && strstr(b, "\"list\":null"))
+        #define IN_HOME6() (strstr(b, "\"sys_menu\":0") && strstr(b, "\"common_row\":-1,\"fxsel_row\":-1") && strstr(b, "\"edit_row\":-1") && strstr(b, "\"loop_set\":0") && strstr(b, "\"patch_mode\":0") && !strstr(b, "\"File\""))
+        if (system("rm -rf ./v1100p6 && mkdir -p ./v1100p6") != 0) { }
+        inst = API->create_instance("./v1100p6", "{}");
+        to_edit_mode();
+        API->set_param(inst, "jog_click_cc", "3");
+        API->set_param(inst, "patch", "6"); run_blocks(5, 0);
+        /* FX Select から */
+        trk_longpress(1);
+        ST6(); int in_fxsel = strstr(b, "\"fxsel_row\":1") != 0;
+        SYS6(); ST6();
+        CHECK(in_fxsel && IN_SYS6(), "sysmenu anywhere: from FX Select, Shift+Mute leaves it and shows the System Settings top level");
+        SYS6(); ST6();
+        CHECK(IN_HOME6(), "sysmenu anywhere: closing it lands on Edit Mode, not back in FX Select");
+        trk_longpress(1); jog_to_fx("delay");
+        midi3(0xB0, 3, 127, 0); midi3(0xB0, 3, 0, 0); run_blocks(5, 0);
+        /* Common から (K2 に触れたまま) */
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(1), 127, 0); midi3(0xB0, trk(1), 0, 0); midi3(0xB0, 49, 0, 0);
+        ST6(); int in_common = strstr(b, "\"common_row\":1") && strstr(b, "\"pnames\":[\"Amt Curve\"");
+        midi3(0x90, 1, 127, 0);
+        SYS6(); ST6();
+        CHECK(in_common && IN_SYS6() && !strstr(b, "Amt Curve"), "sysmenu anywhere: from the Common screen");
+        midi3(0x80, 1, 0, 0);
+        sys_jog(-8); sys_jog(3); sys_click(); ST6();
+        CHECK(strstr(b, "\"pnames\":[\"Seq Mode\",\"Punch-In Quantize\",\"Automation Slew\"]") && strstr(b, "\"sys\":[1,3,"),
+              "sysmenu anywhere: after coming from the Common screen, entering Sequencer lists its three items");
+        sys_back();
+        SYS6(); ST6();
+        CHECK(IN_HOME6(), "sysmenu anywhere: closing it lands on Edit Mode, not back in the Common screen");
+        /* Morph Param Edit から: FX のある行 (Start / End) と、原音行 (Start。"Volume" が出ていた) */
+        /* 原音行に範囲を付ける (Track 1 を押したままパッド 2 つ) */
+        midi3(0xB0, trk(0), 127, 0);
+        midi3(0x90, pad(0, 0), 100, 0); midi3(0x80, pad(0, 0), 0, 0);
+        midi3(0x90, pad(0, 7), 100, 0); midi3(0x80, pad(0, 7), 0, 0);
+        midi3(0xB0, trk(0), 0, 0); run_blocks(2, 0);
+        const int mp[3][2] = { { 1, 0 }, { 1, 7 }, { 0, 0 } };
+        const char *mn[3] = { "Morph Param Edit (FX row, Start)", "Morph Param Edit (FX row, End)", "Morph Param Edit (dry row, Start)" };
+        for (int k = 0; k < 3; k++) {
+            char want[32]; snprintf(want, sizeof want, "\"edit_row\":%d", mp[k][0]);
+            /* 端点のパッドを押すと開く。原音行は端点の列をパッチから決め打ちせず、左から順に探す */
+            for (int col = mp[k][1]; col < 8; col++) {
+                midi3(0x90, pad(mp[k][0], col), 100, 0); midi3(0x80, pad(mp[k][0], col), 0, 0);
+                ST6(); if (strstr(b, want) || k != 2) break;
+            }
+            int in_morph = strstr(b, want) && !strstr(b, "\"pnames\":[]");
+            int had_volume = strstr(b, "\"Volume\"") != 0;
+            if (k == 2) { const char *r = strstr(b, "\"pnames\""); printf("      dry row before Shift+Mute: %.48s\n", r ? r : "?"); }
+            SYS6(); ST6();
+            char msg[160]; snprintf(msg, sizeof msg, "sysmenu anywhere: from %s%s", mn[k], k == 2 ? " (no \"Volume\" row)" : "");
+            CHECK(in_morph && (k != 2 || had_volume) && IN_SYS6() && !strstr(b, "\"Volume\""), msg);
+            SYS6(); ST6();
+            snprintf(msg, sizeof msg, "sysmenu anywhere: closing it after %s lands on Edit Mode", mn[k]);
+            CHECK(IN_HOME6(), msg);
+        }
+        /* Looper Settings から: Shift で Looper Settings は閉じ (従来どおり)、続く Mute で System Settings (ヘルプではない) */
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, 58, 127, 0); midi3(0xB0, 58, 0, 0); midi3(0xB0, 49, 0, 0);
+        ST6(); int in_loop = strstr(b, "\"loop_set\":1") != 0;
+        SYS6(); ST6();
+        CHECK(in_loop && IN_SYS6() && strstr(b, "\"help\":0"), "sysmenu anywhere: from Looper Settings, Shift+Mute opens System Settings (not the manual)");
+        SYS6(); ST6();
+        CHECK(IN_HOME6() && strstr(b, "\"help\":0"), "sysmenu anywhere: closing it lands on Edit Mode, not back in Looper Settings");
+        /* Looper Settings: Shift を押して離しただけなら閉じるだけ。その後の Mute は従来どおりヘルプ */
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, 58, 127, 0); midi3(0xB0, 58, 0, 0); midi3(0xB0, 49, 0, 0);
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, 49, 0, 0);
+        midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); ST6();
+        CHECK(strstr(b, "\"loop_set\":0") && strstr(b, "\"sys_menu\":0") && strstr(b, "\"help\":1"),
+              "sysmenu anywhere: in Looper Settings, Shift alone only closes it; a later Mute is still the manual");
+        midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0);
+        /* Looper Settings + Mute (Shift なし) は従来どおり Looper Settings を閉じない */
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, 58, 127, 0); midi3(0xB0, 58, 0, 0); midi3(0xB0, 49, 0, 0);
+        midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); ST6();
+        CHECK(strstr(b, "\"loop_set\":1") && strstr(b, "\"help\":1"), "sysmenu anywhere: in Looper Settings, Mute alone still opens the manual without closing it");
+        midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0);
+        midi3(0xB0, 50, 127, 0); midi3(0xB0, 50, 0, 0); run_blocks(2, 0);
+        /* Patch Mode から: 閉じると Patch Mode のまま */
+        ST6();
+        if (!strstr(b, "\"patch_mode\":1")) { midi3(0xB0, 50, 127, 0); midi3(0xB0, 50, 0, 0); run_blocks(2, 0); ST6(); }
+        int in_patch = strstr(b, "\"patch_mode\":1") != 0;
+        SYS6(); ST6(); int sys_ok = IN_SYS6();
+        SYS6(); ST6();
+        CHECK(in_patch && sys_ok && strstr(b, "\"sys_menu\":0") && strstr(b, "\"patch_mode\":1"), "sysmenu anywhere: from Patch Mode, and closing it stays in Patch Mode");
+        API->destroy_instance(inst); inst = 0;
+        #undef ST6
+        #undef SYS6
+        #undef SYS_TOP6
+        #undef HOME6
+        #undef IN_SYS6
+        #undef IN_HOME6
+    }
+
+    /* ==== Lo-Fi Codec: Blur の遅れ (試作: 窓 2048 の pvoc → 窓の短い専用 STFT)。以前は 58ms ==== */
+    {
+        const subfx_class_t *c = subfx_find("codec");
+        void *fx = c->create(44100);
+        c->set_param(fx, 0, 1.f); c->set_param(fx, 1, 0.f); c->set_param(fx, 2, 1.f);
+        c->set_param(fx, 3, 1.f); c->set_param(fx, 4, 1.f);          /* Blur 100% / Mix 100% */
+        enum { LEN6 = 44100 }; static float L[LEN6], R[LEN6], in[LEN6];
+        memset(in, 0, sizeof in);
+        for (int i = 0; i < 220; i++) in[22050 + i] = (float)(sin(2 * M_PI * 2000 * i / 44100.0) * 0.5 * (1 - cos(2 * M_PI * i / 220.0)));
+        memcpy(L, in, sizeof in); memcpy(R, in, sizeof in);
+        for (int o = 0; o + 128 <= LEN6; o += 128) c->process(fx, L + o, R + o, 128);
+        double tot = 0, acc = 0; int p50 = -1, nan6 = 0;
+        for (int i = 0; i < LEN6; i++) { if (L[i] != L[i]) nan6 = 1; tot += (double)L[i] * L[i]; }
+        for (int i = 0; i < LEN6; i++) { acc += (double)L[i] * L[i]; if (acc >= 0.5 * tot) { p50 = i; break; } }
+        double delay_ms = (p50 - 22050) / 44.1 - 2.5;
+        printf("      codec Blur 100%%: a 5ms burst comes out %.1f ms late (was 58 ms with the 2048 window)\n", delay_ms);
+        CHECK(!nan6 && tot > 0 && delay_ms > 1.0 && delay_ms < 13.0, "codec: Blur 100% delays the sound by less than 13 ms");
+        c->destroy(fx);
+    }
+
+    /* ==== v1.11.0: ReSynth (Insert)。入力の強い成分の半音にオシレータを重ねる (ユーザー仕様 2026-12-04) ==== */
+    {
+        const subfx_class_t *c = subfx_find("resynth");
+        CHECK(c != 0 && c->n_params == 11 && !strcmp(c->name, "ReSynth") && c->no_focus, "resynth: registered with 11 parameters, without FX Focus");
+        if (c) {
+            enum { RSR = 44100, RLEN = 44100 * 4 };
+            static float in[RLEN], L[RLEN], R[RLEN];
+            /* パラメータ: 0 Scan (HPF) / 1 Scan (LPF) / 2 OSC Type / 3 Octave / 4 Voice (Common)、5 OSC Shape / 6 Portamento / 7 Attack / 8 Release / 9 Mix / 10 OutGain */
+            static const char *keys[11] = { "scan_hpf", "scan_lpf", "osc_type", "octave", "voice", "shape", "porta", "attack", "release", "mix", "osc_vol" };
+            int ok = 1; for (int i = 0; i < 11; i++) if (strcmp(c->params[i].key, keys[i]) || c->params[i].common != (i < 5)) ok = 0;
+            CHECK(ok, "resynth: Scan (HPF) / Scan (LPF) / OSC Type / Octave / Voice are Common; OSC Shape / Portamento / Attack / Release / Mix / OSC Volume are Morph (6); no OutGain");
+            void *mk(float type, float oct, float voice, float shape, float porta, float att, float rel, float mix) {
+                /* type = 0 (Basic) / 1..16 (Sine … Noise) */
+                void *fx = c->create(RSR); float v[8] = { type / 16.f, oct, voice, shape, porta, att, rel, mix };
+                for (int i = 0; i < 8; i++) c->set_param(fx, i + 2, v[i]);
+                c->reset(fx); return fx;
+            }
+            void run(void *fx, int n) { memcpy(L, in, (size_t)n * sizeof(float)); memcpy(R, in, (size_t)n * sizeof(float)); for (int o = 0; o + 128 <= n; o += 128) c->process(fx, L + o, R + o, 128); }
+            double amp_at(const float *x, int n, double f) { double re = 0, im = 0; for (int i = 0; i < n; i++) { double w = 0.5 * (1 - cos(2 * M_PI * i / n)); re += x[i] * w * cos(2 * M_PI * f * i / RSR); im += x[i] * w * sin(2 * M_PI * f * i / RSR); } return 2 * sqrt(re * re + im * im) / (n * 0.5); }
+            double zc_hz(const float *x, int n) { int c0 = -1, c1 = -1, k = 0; for (int i = 1; i < n; i++) if (x[i - 1] < 0 && x[i] >= 0) { if (c0 < 0) c0 = i; c1 = i; k++; } return k > 1 ? (double)(k - 1) * RSR / (c1 - c0) : 0; }
+            char v[32];
+            /* 表示 */
+            void *fx = mk(0, .5f, .6f, 0, 0, .2f, .5f, 1);
+            int f_ok = 1;
+            #define FV(idx, n, want) do { c->format_value(fx, idx, n, v, sizeof v); if (strcmp(v, want)) { f_ok = 0; printf("      resynth format %d %.3f: \"%s\" (want \"%s\")\n", idx, (double)(n), v, want); } } while (0)
+            FV(0, 0.f, "55Hz"); FV(0, 1.f, "4.0kHz"); FV(1, 0.5f, "469Hz");
+            FV(2, 0.f, "Basic"); FV(2, 1 / 16.f, "Sine"); FV(2, 9 / 16.f, "Saw"); FV(2, 1.f, "Noise");
+            FV(3, 0.f, "-2"); FV(3, 1.f, "+2"); FV(4, 0.f, "1"); FV(4, 1.f, "64");
+            FV(5, 0.f, "Sin"); FV(5, 0.5f, "Sqr"); FV(5, 1.f, "Noise");
+            FV(6, 1.f, "2000ms"); FV(6, 0.5f, "500ms"); FV(7, 0.f, "1.0ms"); FV(7, 1.f, "1000ms"); FV(8, 0.f, "10ms"); FV(8, 1.f, "4.00s");
+            c->set_param(fx, 2, 9 / 16.f);          /* 波形を選ぶと Shape は Sine からの割合 */
+            FV(5, 0.f, "0%"); FV(5, 1.f, "100%");
+            #undef FV
+            CHECK(f_ok && c->step_count(fx, 2) == 17 && c->step_count(fx, 3) == 5 && c->step_count(fx, 4) == 64 && c->params[5].knob_steps == 127,
+                  "resynth: value texts (55Hz..4.0kHz, Basic / Sine..Noise, -2..+2, 1..64, Sin..Noise or 0..100%, 0..2000ms, 1ms..1s, 10ms..4s) and steps (17 / 5 / 64 / Shape 128)");
+            c->destroy(fx);
+            /* 440Hz → 440Hz のオシレータ。Octave */
+            for (int i = 0; i < RLEN; i++) in[i] = 0.5f * sinf(2 * (float)M_PI * 440 * i / (float)RSR);
+            fx = mk(0, .5f, .6f, 0, 0, .2f, .5f, 1); run(fx, RSR * 2);
+            double a440 = amp_at(L + RSR, 8192, 440), hz0 = zc_hz(L + RSR, RSR / 2); c->destroy(fx);
+            double hz[5]; for (int o = 0; o < 5; o++) { fx = mk(0, o / 4.f, .6f, 0, 0, .2f, .5f, 1); run(fx, RSR * 2); hz[o] = zc_hz(L + RSR, RSR / 2); c->destroy(fx); }
+            printf("      resynth: 440Hz 0.5 in, Mix 100%% -> %.2f Hz, amplitude %.3f; Octave -2..+2 -> %.1f / %.1f / %.1f / %.1f / %.1f Hz\n", hz0, a440, hz[0], hz[1], hz[2], hz[3], hz[4]);
+            CHECK(fabs(hz0 - 440) < 0.5 && fabs(a440 - 0.5) < 0.03, "resynth: a 440Hz sine gets a 440Hz oscillator at the same level");
+            CHECK(fabs(hz[0] - 110) < 0.3 && fabs(hz[1] - 220) < 0.5 && fabs(hz[3] - 880) < 1 && fabs(hz[4] - 1760) < 2, "resynth: Octave shifts the oscillator by whole octaves (-2..+2)");
+            /* Mix: 0% = 原音そのまま、50% = 等パワー */
+            fx = mk(0, .5f, .6f, 0, 0, .2f, .5f, 0); run(fx, RSR * 2);
+            double worst = 0; for (int i = 0; i < RSR * 2 - 128; i++) { double d = fabs(L[i] - in[i]); if (d > worst) worst = d; } c->destroy(fx);
+            fx = mk(0, .75f, .6f, 0, 0, .2f, .5f, .5f); run(fx, RSR * 2);
+            double d50 = amp_at(L + RSR, 8192, 440), w50 = amp_at(L + RSR, 8192, 880); c->destroy(fx);
+            printf("      resynth: Mix 0%% worst difference from the input %.2g; Mix 50%% dry %.3f / oscillator %.3f (0.5 x 0.707 = 0.354)\n", worst, d50, w50);
+            CHECK(worst == 0.0, "resynth: Mix 0% passes the input through untouched");
+            CHECK(fabs(d50 - 0.3536) < 0.01 && fabs(w50 - 0.3536) < 0.02, "resynth: Mix is equal-power (50% = both at -3dB)");
+            /* 和音と Voice: A3 C#4 E4 (0.3 / 0.2 / 0.1)、+1 オクターブで見る */
+            for (int i = 0; i < RLEN; i++) in[i] = 0.3f * sinf(2 * (float)M_PI * 220 * i / RSR) + 0.2f * sinf(2 * (float)M_PI * 277.18f * i / RSR) + 0.1f * sinf(2 * (float)M_PI * 329.63f * i / RSR);
+            double ch[4][3];
+            for (int nv = 1; nv <= 4; nv++) { fx = mk(0, .75f, (nv - 1) / 63.f, 0, 0, .2f, .5f, 1); run(fx, RSR * 2);
+                ch[nv - 1][0] = amp_at(L + RSR, 8192, 440); ch[nv - 1][1] = amp_at(L + RSR, 8192, 554.37); ch[nv - 1][2] = amp_at(L + RSR, 8192, 659.26); c->destroy(fx); }
+            printf("      resynth: chord 0.3/0.2/0.1 -> Voice 1: %.3f/%.3f/%.3f, Voice 2: %.3f/%.3f/%.3f, Voice 3: %.3f/%.3f/%.3f, Voice 4: %.3f/%.3f/%.3f\n",
+                   ch[0][0], ch[0][1], ch[0][2], ch[1][0], ch[1][1], ch[1][2], ch[2][0], ch[2][1], ch[2][2], ch[3][0], ch[3][1], ch[3][2]);
+            CHECK(ch[0][0] > 0.25 && ch[0][1] < 0.01 && ch[0][2] < 0.01, "resynth: Voice 1 follows only the strongest note");
+            CHECK(ch[1][0] > 0.25 && ch[1][1] > 0.17 && ch[1][2] < 0.01, "resynth: Voice 2 follows the two strongest notes");
+            CHECK(ch[2][0] > 0.25 && ch[2][1] > 0.17 && ch[2][2] > 0.08 && fabs(ch[3][2] - ch[2][2]) < 0.01, "resynth: Voice 3 follows all three notes at their levels (more voices add nothing)");
+            /* 半音に丸める: 450Hz (A4 +39 セント) → 440Hz */
+            for (int i = 0; i < RLEN; i++) in[i] = 0.5f * sinf(2 * (float)M_PI * 450 * i / (float)RSR);
+            fx = mk(0, .5f, 0, 0, 0, .2f, .5f, 1); run(fx, RSR * 2); double q = zc_hz(L + RSR, RSR / 2); c->destroy(fx);
+            /* 範囲の端: 55Hz / 3951Hz */
+            for (int i = 0; i < RLEN; i++) in[i] = 0.5f * sinf(2 * (float)M_PI * 55 * i / (float)RSR);
+            fx = mk(0, .5f, 0, 0, 0, .2f, .5f, 1); run(fx, RSR * 2); double lo = zc_hz(L + RSR, RSR / 2); c->destroy(fx);
+            for (int i = 0; i < RLEN; i++) in[i] = 0.5f * sinf(2 * (float)M_PI * 3951 * i / (float)RSR);
+            fx = mk(0, .5f, 0, 0, 0, .2f, .5f, 1); run(fx, RSR * 2); double hi = zc_hz(L + RSR, RSR / 2); c->destroy(fx);
+            printf("      resynth: 450Hz in -> %.2f Hz; 55Hz -> %.2f Hz; 3951Hz -> %.1f Hz\n", q, lo, hi);
+            CHECK(fabs(q - 440) < 0.5, "resynth: the oscillator is tuned to the nearest semitone (450Hz in -> 440Hz)");
+            CHECK(fabs(lo - 55) < 0.2 && fabs(hi - 3951.07) < 4, "resynth: tracks from 55Hz (A1) up to about 4kHz");
+            /* Portamento (P CLASSIC): 220Hz → 440Hz。新しい声は直前の音 (A3 = 57) から滑る。時定数 = 時間 / 3 */
+            { double ph = 0; for (int i = 0; i < RLEN; i++) { in[i] = 0.5f * (float)sin(ph); ph += 2 * M_PI * (i < RSR * 3 / 2 ? 220 : 440) / RSR; } }
+            double pt[2][3];
+            for (int k = 0; k < 2; k++) { fx = mk(0, .5f, 0, 0, k ? 0.5f : 0.f, 0, 0, 1); run(fx, RSR * 3);
+                const int ts[3] = { 150, 250, 800 };
+                for (int j = 0; j < 3; j++) { int o = RSR * 3 / 2 + ts[j] * 441 / 10; double h = zc_hz(L + o - 441, 1323); pt[k][j] = h > 0 ? 69 + 12 * log2(h / 440) : 0; }
+                c->destroy(fx); }
+            printf("      resynth: after 220 -> 440Hz, pitch (semitones, 57 -> 69) at 150 / 250 / 800 ms: Portamento 0ms %.1f / %.1f / %.1f, 500ms %.1f / %.1f / %.1f\n",
+                   pt[0][0], pt[0][1], pt[0][2], pt[1][0], pt[1][1], pt[1][2]);
+            CHECK(fabs(pt[0][0] - 69) < 0.2 && fabs(pt[0][2] - 69) < 0.1, "resynth: Portamento 0 jumps straight to the new note");
+            CHECK(pt[1][0] > 58 && pt[1][0] < 66 && pt[1][1] > pt[1][0] && pt[1][1] < 68 && fabs(pt[1][2] - 69) < 0.5,
+                  "resynth: Portamento 500ms glides up from the previous note and arrives (P CLASSIC)");
+            /* Attack / Release: 1 秒の音。長くすると立ち上がり・余韻が伸びる */
+            memset(in, 0, sizeof in); for (int i = RSR; i < 2 * RSR; i++) in[i] = 0.5f * sinf(2 * (float)M_PI * 440 * i / (float)RSR);
+            double t63[2], t37[2];
+            for (int k = 0; k < 2; k++) { fx = mk(0, .5f, 0, 0, 0, k ? 0.8f : 0.f, k ? 0.75f : 0.f, 1); run(fx, RLEN);
+                t63[k] = t37[k] = -1;
+                for (int e = RSR / 64; e < RLEN / 64 - 2; e++) { double m = 0; for (int i = 0; i < 128; i++) { double a = fabs(L[e * 64 + i]); if (a > m) m = a; }
+                    if (t63[k] < 0 && m >= 0.63 * 0.5) t63[k] = (e * 64 - RSR) / 44.1;
+                    if (t37[k] < 0 && e * 64 > 2 * RSR && m <= 0.37 * 0.5) t37[k] = (e * 64 - 2 * RSR) / 44.1; }
+                c->destroy(fx); }
+            printf("      resynth: Attack 1ms / Release 10ms -> 63%% after %.0f ms, 37%% %.0f ms after the note ends; Attack 251ms / Release 895ms -> %.0f ms, %.0f ms\n", t63[0], t37[0], t63[1], t37[1]);
+            CHECK(t63[0] > 0 && t63[0] < 90 && t37[0] > 0 && t37[0] < 110, "resynth: with the shortest Attack / Release it follows within about one analysis window");
+            CHECK(t63[1] > t63[0] + 150 && t37[1] > t37[0] + 600, "resynth: longer Attack / Release slow the rise and lengthen the tail");
+            /* 無音 → 無音。全波形で NaN なし、明るさは後ろほど増える (Wavetable) */
+            memset(in, 0, sizeof in); fx = mk(9, .5f, 1, .5f, .3f, .2f, .5f, 1); run(fx, RSR);
+            double pk = 0; for (int i = 0; i < RSR - 128; i++) if (fabs(L[i]) > pk) pk = fabs(L[i]); c->destroy(fx);
+            CHECK(pk == 0.0, "resynth: silence in, silence out");
+            for (int i = 0; i < RLEN; i++) in[i] = 0.5f * sinf(2 * (float)M_PI * 220 * i / (float)RSR);
+            int nan_any = 0, mono = 1; double prev = 0, cent[16];
+            for (int t = 0; t < 2; t++) for (int k = 0; k < (t ? 16 : 5); k++) {
+                fx = mk(t ? (float)(k + 1) : 0.f, .5f, 0, t ? 1.f : (float)k / 4, 0, .2f, .5f, 1); run(fx, RSR * 2);
+                double num = 0, den = 0, sq = 0;
+                for (int i = RSR; i < RSR + 22050; i++) { if (L[i] != L[i]) nan_any = 1; sq += (double)L[i] * L[i]; }
+                for (int h = 1; h <= 90; h++) { double a = amp_at(L + RSR, 8192, 220.0 * h); num += a * a * h; den += a * a; }
+                double ce = den > 0 ? num / den : 0;
+                if (sq <= 0) nan_any = 1;
+                if (t) { cent[k] = ce; if (k > 0 && ce < prev - 0.05) mono = 0; prev = ce; }
+                c->destroy(fx);
+            }
+            printf("      resynth: Wavetable spectral centroid (harmonic number) Sine..Noise:"); for (int k = 0; k < 16; k++) printf(" %.1f", cent[k]); printf("\n");
+            CHECK(!nan_any, "resynth: every Basic shape and every OSC Type produces sound without NaN");
+            /* Shape は Sine から選んだ波形へのモーフィング: Saw (type 9) で 0% = 正弦波、50% は倍音が半分、100% = Saw */
+            double h2[3];
+            for (int k = 0; k < 3; k++) { fx = mk(9, .5f, 0, k / 2.f, 0, .2f, .5f, 1); run(fx, RSR * 2);
+                h2[k] = amp_at(L + RSR, 8192, 440) / amp_at(L + RSR, 8192, 220); c->destroy(fx); }
+            printf("      resynth: OSC Type Saw, 2nd harmonic / fundamental at Shape 0 / 50 / 100%%: %.3f / %.3f / %.3f\n", h2[0], h2[1], h2[2]);
+            CHECK(h2[0] < 0.005 && h2[1] > 0.15 && h2[1] < h2[2] - 0.1 && fabs(h2[2] - 0.5) < 0.03, "resynth: with a waveform selected, OSC Shape morphs from a sine (0%) to that waveform (100%)");
+            /* Scan: 220Hz (0.3) + 880Hz (0.2)。帯域を絞ると、その中の成分だけにオシレータが付く。原音は絞られない */
+            for (int i = 0; i < RLEN; i++) in[i] = 0.3f * sinf(2 * (float)M_PI * 220 * i / RSR) + 0.2f * sinf(2 * (float)M_PI * 880 * i / RSR);
+            double sc[3][2]; const float hp[3] = { 0.f, 0.5f, 0.f }, lp[3] = { 1.f, 1.f, 0.5f };      /* 0.5 = 469Hz */
+            for (int k = 0; k < 3; k++) { fx = mk(0, .5f, 1, 0, 0, .2f, .5f, 1); c->set_param(fx, 0, hp[k]); c->set_param(fx, 1, lp[k]); run(fx, RSR * 2);
+                sc[k][0] = amp_at(L + RSR, 8192, 220); sc[k][1] = amp_at(L + RSR, 8192, 880); c->destroy(fx); }
+            fx = mk(0, .5f, 1, 0, 0, .2f, .5f, 0); c->set_param(fx, 0, 0.5f); c->set_param(fx, 1, 0.6f); run(fx, RSR * 2);
+            double dry_w = 0; for (int i = 0; i < RSR * 2 - 128; i++) { double d = fabs(L[i] - in[i]); if (d > dry_w) dry_w = d; } c->destroy(fx);
+            printf("      resynth: Scan full %.3f / %.3f (220 / 880Hz), HPF 469Hz %.3f / %.3f, LPF 469Hz %.3f / %.3f; dry untouched with a narrowed scan (worst diff %.2g)\n",
+                   sc[0][0], sc[0][1], sc[1][0], sc[1][1], sc[2][0], sc[2][1], dry_w);
+            CHECK(sc[0][0] > 0.27 && sc[0][1] > 0.17 && sc[1][0] < 0.005 && sc[1][1] > 0.17 && sc[2][0] > 0.27 && sc[2][1] < 0.005,
+                  "resynth: Scan (HPF) / Scan (LPF) limit which components get an oscillator");
+            CHECK(dry_w == 0.0, "resynth: the scan range does not filter the dry signal");
+            /* OSC Volume: オシレータだけの音量 (-inf〜+6dB、50% = 0dB)。原音には掛からない。Mix 50% で 440Hz 入力、オシレータは +1 オクターブ */
+            for (int i = 0; i < RLEN; i++) in[i] = 0.5f * sinf(2 * (float)M_PI * 440 * i / (float)RSR);
+            double ov[3][2]; const float vn[3] = { 0.f, 0.5f, 1.f };
+            for (int k = 0; k < 3; k++) { fx = mk(0, .75f, 0, 0, 0, .2f, .5f, .5f); c->set_param(fx, 10, vn[k]); c->reset(fx); run(fx, RSR * 2);
+                ov[k][0] = amp_at(L + RSR, 8192, 440); ov[k][1] = amp_at(L + RSR, 8192, 880); c->destroy(fx); }
+            fx = mk(0, .5f, 0, 0, 0, .2f, .5f, 1); char vt[3][32]; for (int k = 0; k < 3; k++) c->format_value(fx, 10, vn[k], vt[k], 32); c->destroy(fx);
+            printf("      resynth: OSC Volume %s / %s / %s at Mix 50%%: dry %.3f / %.3f / %.3f, oscillator %.3f / %.3f / %.3f\n", vt[0], vt[1], vt[2], ov[0][0], ov[1][0], ov[2][0], ov[0][1], ov[1][1], ov[2][1]);
+            CHECK(ov[0][1] < 0.001 && fabs(ov[1][1] - 0.351) < 0.02 && fabs(ov[2][1] - 2 * ov[1][1]) < 0.02 && fabs(ov[0][0] - 0.3536) < 0.01 && fabs(ov[2][0] - 0.3536) < 0.01,
+                  "resynth: OSC Volume changes only the oscillators (-inf .. 0dB .. +6dB); the dry level stays");
+            CHECK(c->force_insert == 1 && !strcmp(vt[1], "0.0dB"), "resynth: it is an Insert FX without OutGain; OSC Volume 50% reads 0.0dB");
+            CHECK(mono && cent[0] < 1.05 && cent[15] > 20, "resynth: the 16 OSC Types at Shape 100% start at a sine and get brighter towards Noise");
+        }
+    }
+
+    /* ReSynth を実際に行へ入れる: Common / Morph の画面の項目と並び、鳴ること */
+    {
+        static char b[16384];
+        if (system("rm -rf ./v1110 && mkdir -p ./v1110") != 0) { }
+        inst = API->create_instance("./v1110", "{}");
+        to_edit_mode();
+        API->set_param(inst, "jog_click_cc", "3");
+        API->set_param(inst, "patch", "6"); run_blocks(5, 0);
+        trk_longpress(1); jog_to_fx("resynth");
+        midi3(0xB0, 3, 127, 0); midi3(0xB0, 3, 0, 0); run_blocks(5, 0);
+        API->get_param(inst, "status", b, sizeof b);
+        int listed = strstr(b, "ReSynth") != 0;       /* 行の FX 名 */
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(1), 127, 0); midi3(0xB0, trk(1), 0, 0); midi3(0xB0, 49, 0, 0);
+        API->get_param(inst, "status", b, sizeof b);
+        { const char *q = strstr(b, "\"pnames\""); printf("      resynth Common screen: %.180s\n", q ? q : "?"); }
+        CHECK(listed && strstr(b, "\"pnames\":[\"Amt Curve\",\"Scan (HPF)\",\"Scan (LPF)\",\"OSC Type\",\"Octave\",\"Voice\"],\"pvals\":[\"Lin\",\"55Hz\",\"4.0kHz\",\"Basic\",\"+0\",\"4\"]") != 0,
+              "resynth: the Common screen lists Amt Curve / Scan (HPF) / Scan (LPF) / OSC Type / Octave / Voice (no FX Focus)");
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, trk(1), 127, 0); midi3(0xB0, trk(1), 0, 0); midi3(0xB0, 49, 0, 0);
+        midi3(0x90, pad(1, 7), 100, 0); midi3(0x80, pad(1, 7), 0, 0);
+        API->get_param(inst, "status", b, sizeof b);
+        { const char *q = strstr(b, "\"pnames\""); printf("      resynth Morph (End) screen: %.190s\n", q ? q : "?"); }
+        CHECK(strstr(b, "\"pnames\":[\"OSC Shape\",\"Portamento\",\"Attack\",\"Release\",\"Mix\",\"OSC Volume\"],\"pvals\":[\"Sin\",\"0ms\",\"4.0ms\",\"200ms\",\"50%\"") != 0,
+              "resynth: Morph Param Edit lists the six parameters; the end point loads as Sin / 0ms / 4.0ms / 200ms / Mix 50%");
+        API->destroy_instance(inst); inst = 0;
+    }
+
+    /* ==== v1.11.0: Saturator は入力レベルによらず、同じ Drive で同じ歪み方・原音と同じ音量 (ユーザー要望) ====
+     * 以前 (v1.10.0、220Hz 正弦、Drive 12x): -42dBFS で +4.8dB / THD 0.5%、-12dBFS で -2.8dB / 24.6%、-3dBFS で -11.1dB / 36.7% */
+    {
+        const subfx_class_t *c = subfx_find("saturator");
+        enum { SSR = 44100, SLEN = 44100 * 4 };
+        static float L[SLEN], R[SLEN], in[SLEN];
+        const float dbs[4] = { -42, -24, -12, -3 }; double lv[4], th[4], worst_lv = 0, th_spread = 0;
+        for (int k = 0; k < 4; k++) {
+            float A = powf(10.f, dbs[k] / 20.f);
+            for (int i = 0; i < SLEN; i++) in[i] = A * sinf(2 * (float)M_PI * 220 * i / SSR);
+            void *fx = c->create(SSR);
+            c->set_param(fx, 0, 0.28205f); c->set_param(fx, 1, 0.f); c->set_param(fx, 2, 1.f); c->set_param(fx, 3, 1.f);   /* Drive 12x / Tube / Tone 全開 / Mix 100% */
+            c->reset(fx);
+            c->set_input_level(fx, A * A * 0.5f);              /* ホストが渡す原音の 1 小節平均 */
+            memcpy(L, in, sizeof in); memcpy(R, in, sizeof in);
+            for (int o = 0; o + 128 <= SLEN; o += 128) c->process(fx, L + o, R + o, 128);
+            double si = 0, so = 0, re = 0, im = 0; int n0 = SSR * 2, n1 = SSR * 3;
+            for (int i = n0; i < n1; i++) { si += (double)in[i] * in[i]; so += (double)L[i] * L[i]; re += L[i] * cos(2 * M_PI * 220 * i / SSR); im += L[i] * sin(2 * M_PI * 220 * i / SSR); }
+            lv[k] = 10 * log10(so / si); th[k] = 100 * sqrt(fmax(0, 1 - 2 * (re * re + im * im) / (n1 - n0) / so));
+            /* 始めの 50ms も合っているか */
+            double si0 = 0, so0 = 0; for (int i = 0; i < SSR / 20; i++) { si0 += (double)in[i] * in[i]; so0 += (double)L[i] * L[i]; }
+            double l0 = 10 * log10(so0 / si0);
+            if (fabs(lv[k]) > worst_lv) worst_lv = fabs(lv[k]);
+            if (fabs(l0) > worst_lv) worst_lv = fabs(l0);
+            if (fabs(th[k] - th[0]) > th_spread) th_spread = fabs(th[k] - th[0]);
+            c->destroy(fx);
+        }
+        printf("      saturator Drive 12x, 220Hz sine at -42 / -24 / -12 / -3 dBFS: level vs dry %+.2f / %+.2f / %+.2f / %+.2f dB, THD %.1f / %.1f / %.1f / %.1f %%\n",
+               lv[0], lv[1], lv[2], lv[3], th[0], th[1], th[2], th[3]);
+        CHECK(worst_lv < 0.5, "saturator: the output stays within 0.5dB of the dry level at any input level (also in the first 50ms)");
+        CHECK(th[0] > 15 && th_spread < 1.0, "saturator: the same Drive distorts by the same amount at any input level");
+        /* Drive を上げると歪みだけが増える */
+        double t3[3], l3[3];
+        for (int k = 0; k < 3; k++) {
+            float A = 0.1f; for (int i = 0; i < SLEN; i++) in[i] = A * sinf(2 * (float)M_PI * 220 * i / SSR);
+            void *fx = c->create(SSR);
+            c->set_param(fx, 0, k / 2.f); c->set_param(fx, 1, 0.f); c->set_param(fx, 2, 1.f); c->set_param(fx, 3, 1.f);
+            c->reset(fx); c->set_input_level(fx, A * A * 0.5f);
+            memcpy(L, in, sizeof in); memcpy(R, in, sizeof in);
+            for (int o = 0; o + 128 <= SLEN; o += 128) c->process(fx, L + o, R + o, 128);
+            double si = 0, so = 0, re = 0, im = 0; int n0 = SSR * 2, n1 = SSR * 3;
+            for (int i = n0; i < n1; i++) { si += (double)in[i] * in[i]; so += (double)L[i] * L[i]; re += L[i] * cos(2 * M_PI * 220 * i / SSR); im += L[i] * sin(2 * M_PI * 220 * i / SSR); }
+            l3[k] = 10 * log10(so / si); t3[k] = 100 * sqrt(fmax(0, 1 - 2 * (re * re + im * im) / (n1 - n0) / so));
+            c->destroy(fx);
+        }
+        printf("      saturator Drive 1x / 20.5x / 40x at -20dBFS: THD %.1f / %.1f / %.1f %%, level %+.2f / %+.2f / %+.2f dB\n", t3[0], t3[1], t3[2], l3[0], l3[1], l3[2]);
+        CHECK(t3[0] < 3 && t3[1] > t3[0] + 15 && t3[2] > t3[1] && fabs(l3[0]) < 0.5 && fabs(l3[1]) < 0.5 && fabs(l3[2]) < 0.5,
+              "saturator: raising Drive adds distortion without changing the level");
+        /* 無音 → 無音 (NaN なし)、無音のあとの音も合う */
+        {
+            void *fx = c->create(SSR); c->set_param(fx, 0, 0.5f); c->set_param(fx, 3, 1.f); c->reset(fx);
+            memset(L, 0, sizeof L); memset(R, 0, sizeof R);
+            for (int i = SSR * 2; i < SLEN; i++) L[i] = R[i] = 0.05f * sinf(2 * (float)M_PI * 220 * i / SSR);
+            memcpy(in, L, sizeof in);
+            for (int o = 0; o + 128 <= SLEN; o += 128) c->process(fx, L + o, R + o, 128);
+            int bad = 0; double pk = 0, si = 0, so = 0;
+            for (int i = 0; i < SLEN - 128; i++) { if (L[i] != L[i]) bad = 1; if (i < SSR * 2 && fabs(L[i]) > pk) pk = fabs(L[i]); }
+            for (int i = SSR * 3; i < SLEN - 128; i++) { si += (double)in[i] * in[i]; so += (double)L[i] * L[i]; }
+            printf("      saturator after 2s of silence: peak during silence %.2g, level of the sound that follows %+.2f dB\n", pk, 10 * log10(so / si));
+            CHECK(!bad && pk == 0.0 && fabs(10 * log10(so / si)) < 0.5, "saturator: silence stays silent, and the sound after it comes out at the dry level");
+            c->destroy(fx);
+        }
+    }
+
+    /* ==== v1.11.0: BPM は auto が既定。int / auto は settings.txt に覚える (ユーザー仕様) ==== */
+    {
+        static char b[16384]; char st[512];
+        #define STB() API->get_param(inst, "status", b, sizeof b)
+        #define LONGPRESS() do { midi3(0xB0, 3, 127, 0); run_blocks(400, 0); midi3(0xB0, 3, 0, 0); run_blocks(2, 0); } while (0)
+        const char *slurp_s(const char *path) { st[0] = 0; FILE *f = fopen(path, "r"); if (f) { size_t n = fread(st, 1, sizeof st - 1, f); st[n] = 0; fclose(f); } return st; }
+        if (system("rm -rf ./v1110b && mkdir -p ./v1110b") != 0) { }
+        inst = API->create_instance("./v1110b", "{}");
+        API->set_param(inst, "jog_click_cc", "3");
+        to_edit_mode();
+        STB(); int boot_auto = strstr(b, "\"bpm_auto\":1") != 0;
+        double bpm_first = 0; { const char *q = strstr(b, "\"bpm\":"); if (q) bpm_first = atof(q + 6); }
+        CHECK(boot_auto, "bpm auto: a fresh start is in auto mode");
+        CHECK(bpm_first >= 20, "bpm auto: with nothing detected yet it runs at the internal BPM");
+        LONGPRESS(); STB(); STB();
+        int now_int = strstr(b, "\"bpm_auto\":0") != 0, saved0 = strstr(slurp_s("./v1110b/settings.txt"), "bpm_auto 0\n") != 0;
+        CHECK(now_int && saved0, "bpm auto: a long press switches to int and that is written to settings.txt");
+        API->destroy_instance(inst);
+        inst = API->create_instance("./v1110b", "{}"); API->set_param(inst, "jog_click_cc", "3"); to_edit_mode();
+        STB(); CHECK(strstr(b, "\"bpm_auto\":0") != 0, "bpm auto: the next start comes up in int");
+        LONGPRESS(); STB(); STB();
+        int saved1 = strstr(slurp_s("./v1110b/settings.txt"), "bpm_auto 1\n") != 0;
+        /* auto 中にジョグを回すと int へ (従来どおり)。これも覚える */
+        midi3(0xB0, 14, 1, 0); run_blocks(2, 0); STB(); STB();
+        int turned_int = strstr(b, "\"bpm_auto\":0") != 0, saved2 = strstr(slurp_s("./v1110b/settings.txt"), "bpm_auto 0\n") != 0;
+        CHECK(saved1 && turned_int && saved2, "bpm auto: switching back to auto is saved, and turning the jog in auto (which goes to int) is saved too");
+        API->destroy_instance(inst); inst = 0;
+        #undef STB
+        #undef LONGPRESS
     }
 
     printf("\n%d tests, %d failures\n", tests, fails);

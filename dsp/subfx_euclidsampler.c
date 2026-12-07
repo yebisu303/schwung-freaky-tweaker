@@ -29,7 +29,8 @@
 
 static const int DS_STEPS[4] = { 12, 24, 16, 32 };
 
-#define DS_MAX_FILES  64
+/* 一覧の上限 (user + factory の合計)。v1.10.0 で 64 → 256 (ユーザー指定)。names[256][96] = 約 24KB / インスタンス */
+#define DS_MAX_FILES  256
 #define DS_NAME_LEN   96
 #define DS_TARGET_SR  44100
 
@@ -41,13 +42,34 @@ static const int DS_STEPS[4] = { 12, 24, 16, 32 };
 #define DS_USER_DIR "/data/UserData/UserLibrary_base/Samples/Schwung/FreakyTweaker"
 #define DS_USER_PREFIX    "user/"
 #define DS_FACTORY_PREFIX "factory/"
+/* v1.10.0 Phase 5: 3 つ目の置き場所 = カレントバンクの samples/ ("bank/")。一覧では bank → user → factory の順 (SPEC §8) */
+#define DS_BANK_PREFIX    "bank/"
+
+/* --- 一覧 (v1.10.0 Phase 5) ---
+ * 一覧はインスタンスごとに走査せず、**共有の一覧**を 3 つ持つ (どれも names / n / そのバンクの samples フォルダ):
+ *   CUR  … いまのバンク。鳴っているインスタンスはこれを写して使う
+ *   NEXT … 次のバンク (ロードの 1 段階目で UI スレッドが走査する) / 取り込みのあとの読み直し
+ *   PREV … 入れ替える前のバンク (前のバンクの未保存のパッチを、正しい名前で書くため)
+ * 走査 (opendir) は UI スレッドだけ。オーディオスレッドは sfx_smp_commit_next() で NEXT を CUR へ写すだけ (メモリコピー)。
+ * list_key / list_norm (パッチの保存と読み込みが使う) がどの一覧を見るかは、UI スレッドが sfx_smp_ctx_use() で選ぶ。 */
+typedef struct {
+    char names[DS_MAX_FILES][DS_NAME_LEN];
+    int  n;
+    int  valid;
+    char bank[400];          /* そのバンクの samples フォルダ ("" = bank/ なし) */
+} dsm_list_t;
+static dsm_list_t g_list[3];
+static int g_ui_ctx = 0;            /* list_key / list_norm が見る一覧 (UI スレッドが選ぶ) */
+static unsigned g_gen = 1;          /* CUR が変わるたびに +1。インスタンスは違いを見て写し直す */
 /* テストから置き場所を差し替えられるようにしておく (既定は上の実機パス) */
 static char g_user_dir[DS_NAME_LEN * 2] = DS_USER_DIR;
 static char g_factory_dir[DS_NAME_LEN * 2] = "";
 void dsm_set_dirs_test(const char *user_dir, const char *factory_dir);
 /* 一覧の名前 (prefix 付き) から、実際のファイルの場所を組み立てる */
 static void dsm_full_path(const char *name, char *out, size_t n) {
-    if (!strncmp(name, DS_FACTORY_PREFIX, strlen(DS_FACTORY_PREFIX))) {
+    if (!strncmp(name, DS_BANK_PREFIX, strlen(DS_BANK_PREFIX))) {
+        snprintf(out, n, "%s/%s", g_list[0].bank, name + strlen(DS_BANK_PREFIX));
+    } else if (!strncmp(name, DS_FACTORY_PREFIX, strlen(DS_FACTORY_PREFIX))) {
         const char *base = g_factory_dir[0] ? g_factory_dir : sfx_module_dir();
         if (g_factory_dir[0]) snprintf(out, n, "%s/%s", base, name + strlen(DS_FACTORY_PREFIX));
         else                  snprintf(out, n, "%s/samples/%s", base, name + strlen(DS_FACTORY_PREFIX));
@@ -62,6 +84,9 @@ typedef struct {
     /* ファイル一覧 (A-Z) */
     char names[DS_MAX_FILES][DS_NAME_LEN];
     int  n_files;
+    unsigned gen;             /* names を写したときの g_gen (違っていたら写し直す) */
+    char loaded_name[DS_NAME_LEN];   /* 今鳴らしているサンプルの名前 (一覧が変わったとき、番号を引き直すため) */
+    char pend_name[DS_NAME_LEN];
     int  loaded_idx;          /* 今鳴らしているサンプル (-1 = 無し) */
     float *smpL, *smpR;
     int smp_owned;             /* smpL/R をこの FX が malloc した (free してよい) か */
@@ -246,14 +271,14 @@ static int name_cmp(const void *a, const void *b) { return strcmp((const char *)
 
 /* フォルダを 1 階層たどる。names には「サンプルフォルダからの相対パス」を入れる
  * (例: "kicks/kick_01.wav")。表示側でスラッシュを見てネストを付ける。 */
-static void scan_one(dsm_t *d, const char *base, const char *prefix, const char *rel, int depth) {
-    char path[DS_NAME_LEN * 3];
+static void scan_one(dsm_list_t *d, const char *base, const char *prefix, const char *rel, int depth) {
+    char path[DS_NAME_LEN * 3 + 400];
     if (rel[0]) snprintf(path, sizeof(path), "%s/%s", base, rel);
     else        snprintf(path, sizeof(path), "%s", base);
     DIR *dir = opendir(path);
     if (!dir) return;
     struct dirent *e;
-    while ((e = readdir(dir)) && d->n_files < DS_MAX_FILES) {
+    while ((e = readdir(dir)) && d->n < DS_MAX_FILES) {
         const char *n = e->d_name;
         if (n[0] == '.') continue;
         size_t L = strlen(n);
@@ -266,7 +291,7 @@ static void scan_one(dsm_t *d, const char *base, const char *prefix, const char 
             snprintf(sub, sizeof(sub), "%s", n);
         }
         /* ディレクトリなら潜る (深さは 2 階層まで。際限なく潜らないように) */
-        char full[DS_NAME_LEN * 3];
+        char full[DS_NAME_LEN * 4 + 400];
         snprintf(full, sizeof(full), "%s/%s", path, n);
         DIR *t = opendir(full);
         if (t) {
@@ -277,67 +302,120 @@ static void scan_one(dsm_t *d, const char *base, const char *prefix, const char 
         if (L < 5) continue;
         const char *ext = n + L - 4;
         if (!(strcmp(ext, ".wav") == 0 || strcmp(ext, ".WAV") == 0)) continue;
-        snprintf(d->names[d->n_files], DS_NAME_LEN, "%s%s", prefix, sub);
-        d->n_files++;
+        if (strlen(prefix) + strlen(sub) >= DS_NAME_LEN) continue;
+        snprintf(d->names[d->n], DS_NAME_LEN, "%s%s", prefix, sub);
+        d->n++;
     }
     closedir(dir);
 }
 
-static void scan_dir(dsm_t *d) {
-    d->n_files = 0;
-    /* user を先に、factory を後に。それぞれの中は相対パス順 (同じフォルダのファイルがまとまる) */
+/* 一覧を作る。bank → user → factory の順 (SPEC §8)。それぞれの中は相対パス順 (同じフォルダのファイルがまとまる)。
+ * bank_samples_dir = そのバンクの samples フォルダ ("" / 0 = bank/ なし) */
+static void scan_into(dsm_list_t *d, const char *bank_samples_dir) {
+    d->valid = 0;
+    d->n = 0;
+    snprintf(d->bank, sizeof d->bank, "%s", bank_samples_dir ? bank_samples_dir : "");
+    int from = 0;
+    if (d->bank[0]) {
+        scan_one(d, d->bank, DS_BANK_PREFIX, "", 0);
+        if (d->n > from) qsort(d->names[from], (size_t)(d->n - from), DS_NAME_LEN, name_cmp);
+        from = d->n;
+    }
     scan_one(d, g_user_dir, DS_USER_PREFIX, "", 0);
-    int n_user = d->n_files;
-    qsort(d->names, (size_t)n_user, DS_NAME_LEN, name_cmp);
-    char fdir[DS_NAME_LEN * 2];
+    if (d->n > from) qsort(d->names[from], (size_t)(d->n - from), DS_NAME_LEN, name_cmp);
+    from = d->n;
+    char fdir[DS_NAME_LEN * 2 + 400];
     if (g_factory_dir[0]) snprintf(fdir, sizeof(fdir), "%s", g_factory_dir);
     else                  snprintf(fdir, sizeof(fdir), "%s/samples", sfx_module_dir());
     scan_one(d, fdir, DS_FACTORY_PREFIX, "", 0);
-    if (d->n_files > n_user)
-        qsort(d->names[n_user], (size_t)(d->n_files - n_user), DS_NAME_LEN, name_cmp);
+    if (d->n > from) qsort(d->names[from], (size_t)(d->n - from), DS_NAME_LEN, name_cmp);
+    d->valid = 1;
+}
+static int list_find(const dsm_list_t *L, const char *name) {
+    if (!name || !name[0]) return -1;
+    for (int i = 0; i < L->n; i++) if (!strcmp(L->names[i], name)) return i;
+    return -1;
 }
 
-/* --- パッチへ名前で保存するための、インスタンスに依らない一覧 (v1.9.29) ---
- * インスタンスの一覧と同じ走査 (scan_dir) をここでも行い、最後の結果を覚えておく。
- * インスタンスを作るたびに走査し直すので、両者は同じ一覧になる */
-static dsm_t g_scan;                  /* names / n_files だけ使う */
-static int   g_scan_valid = 0;
-static char  g_scan_moddir[400];
-static void scan_cache_refresh(int force) {
-    if (!force && g_scan_valid && !strcmp(g_scan_moddir, sfx_module_dir())) return;
-    scan_dir(&g_scan);
-    snprintf(g_scan_moddir, sizeof g_scan_moddir, "%s", sfx_module_dir());
-    g_scan_valid = 1;
+/* ---- ホスト向け (subfx.h の sfx_smp_*) ---- */
+void sfx_smp_scan(int ctx, const char *bank_samples_dir) {            /* UI スレッド */
+    if (ctx < 0 || ctx > 2) return;
+    scan_into(&g_list[ctx], bank_samples_dir);
+    if (ctx == 0) g_gen++;
 }
-static int dsm_list_key(int param, float norm, char *buf, int len) {
-    if (param != 0) return 0;
-    scan_cache_refresh(0);
-    if (g_scan.n_files <= 0) return 0;
-    int i = (int)(sfx_clamp01(norm) * (g_scan.n_files - 1) + 0.5f);
+void sfx_smp_ctx_use(int ctx) { g_ui_ctx = (ctx >= 0 && ctx <= 2) ? ctx : 0; }   /* UI スレッド */
+void sfx_smp_commit_next(void) {                                      /* オーディオスレッド: メモリコピーだけ */
+    if (!g_list[1].valid) return;
+    g_list[2] = g_list[0];
+    g_list[0] = g_list[1];
+    g_gen++;
+}
+int sfx_smp_key_in(int ctx, float norm, char *buf, int len) {
+    const dsm_list_t *L = &g_list[(ctx >= 0 && ctx <= 2) ? ctx : 0];
+    if (L->n <= 0) return 0;
+    int i = (int)(sfx_clamp01(norm) * (L->n - 1) + 0.5f);
     if (i < 0) i = 0;
-    if (i >= g_scan.n_files) i = g_scan.n_files - 1;
-    snprintf(buf, (size_t)len, "%s", g_scan.names[i]);
+    if (i >= L->n) i = L->n - 1;
+    snprintf(buf, (size_t)len, "%s", L->names[i]);
     return 1;
 }
-/* 名前 → 値。無ければ一覧の先頭 (= user の一番上。user が空なら factory の一番上) */
+float sfx_smp_norm_in(int ctx, const char *name, int *found) {
+    const dsm_list_t *L = &g_list[(ctx >= 0 && ctx <= 2) ? ctx : 0];
+    int i = list_find(L, name);
+    if (found) *found = (i >= 0);
+    if (i < 0) return 0.f;                     /* 無ければ一覧の先頭 (bank → user → factory で最初にあるもの) */
+    return L->n > 1 ? (float)i / (float)(L->n - 1) : 0.f;
+}
+int sfx_smp_count_in(int ctx) { return g_list[(ctx >= 0 && ctx <= 2) ? ctx : 0].n; }
+/* "user/..." の名前 → 実際のファイルの場所。user/ でなければ 0 */
+int sfx_smp_user_path(const char *name, char *buf, int len) {
+    if (!name || strncmp(name, DS_USER_PREFIX, strlen(DS_USER_PREFIX))) return 0;
+    snprintf(buf, (size_t)len, "%s/%s", g_user_dir, name + strlen(DS_USER_PREFIX));
+    return 1;
+}
+
+int sfx_smp_factory_path(const char *name, char *buf, int len) {
+    if (!name || strncmp(name, DS_FACTORY_PREFIX, strlen(DS_FACTORY_PREFIX))) return 0;
+    dsm_full_path(name, buf, (size_t)len);
+    return 1;
+}
+
+/* --- パッチへ名前で保存するための口 (v1.9.29)。見る一覧は sfx_smp_ctx_use() で選んだもの ---
+ * まだ走査していなければ (ホストを通さない単体テストなど) その場で走査する */
+static void list_ensure(dsm_list_t *L) { if (!L->valid) { scan_into(L, L->bank); if (L == &g_list[0]) g_gen++; } }
+static int dsm_list_key(int param, float norm, char *buf, int len) {
+    if (param != 0) return 0;
+    list_ensure(&g_list[g_ui_ctx]);
+    return sfx_smp_key_in(g_ui_ctx, norm, buf, len);
+}
+/* 名前 → 値。無ければ一覧の先頭 */
 static float dsm_list_norm(int param, const char *name, int *found) {
     if (found) *found = 0;
     if (param != 0) return 0.f;
-    scan_cache_refresh(0);
-    for (int i = 0; i < g_scan.n_files; i++) {
-        if (!strcmp(g_scan.names[i], name)) {
-            if (found) *found = 1;
-            return g_scan.n_files > 1 ? (float)i / (float)(g_scan.n_files - 1) : 0.f;
-        }
-    }
-    return 0.f;
+    list_ensure(&g_list[g_ui_ctx]);
+    return sfx_smp_norm_in(g_ui_ctx, name, found);
 }
 
 /* テスト用: 置き場所を差し替える */
 void dsm_set_dirs_test(const char *user_dir, const char *factory_dir) {
     snprintf(g_user_dir, sizeof(g_user_dir), "%s", user_dir ? user_dir : DS_USER_DIR);
     snprintf(g_factory_dir, sizeof(g_factory_dir), "%s", factory_dir ? factory_dir : "");
-    g_scan_valid = 0;
+    for (int i = 0; i < 3; i++) g_list[i].valid = 0;
+}
+
+/* インスタンスの一覧を共有の一覧 (CUR) に合わせる。オーディオスレッドから (メモリコピーだけ)。
+ * 一覧が変わったら、鳴らしている / 保留中のサンプルの番号を名前で引き直す */
+static void dsm_sync(dsm_t *d) {
+    if (d->gen == g_gen) return;
+    const dsm_list_t *L = &g_list[0];
+    memcpy(d->names, L->names, sizeof d->names);
+    d->n_files = L->n;
+    d->gen = g_gen;
+    if (d->loaded_idx >= 0 || d->loaded_name[0]) d->loaded_idx = list_find(L, d->loaded_name);
+    if (d->pend_idx >= 0) {
+        d->pend_idx = list_find(L, d->pend_name);
+        if (d->pend_idx < 0) { free(d->pendL); free(d->pendR); d->pendL = d->pendR = 0; }
+    }
 }
 
 static int sample_index(const dsm_t *d) {
@@ -348,15 +426,16 @@ static int sample_index(const dsm_t *d) {
     return i;
 }
 static void ensure_loaded(dsm_t *d) {
+    dsm_sync(d);
     int i = sample_index(d);
     if (i < 0) return;
     if (i == d->loaded_idx && d->pend_idx < 0) return;
     if (i == d->pend_idx) return;               /* 既に保留中 */
-    char path[DS_NAME_LEN * 3];
+    char path[DS_NAME_LEN + 512];   /* bank/ のサンプルはバンクのフォルダの下 (最長 400 文字) にあるので広めに取る (v1.10.0) */
     dsm_full_path(d->names[i], path, sizeof(path));
     if (d->loaded_idx < 0) {
         /* まだ何も鳴らしていない → 即時ロード */
-        if (load_wav(d, path) == 0) d->loaded_idx = i;
+        if (load_wav(d, path) == 0) { d->loaded_idx = i; snprintf(d->loaded_name, sizeof d->loaded_name, "%s", d->names[i]); }
         return;
     }
     if (i == d->loaded_idx) {                   /* 元に戻した → 保留を捨てる */
@@ -368,6 +447,7 @@ static void ensure_loaded(dsm_t *d) {
     if (load_wav_into(path, &L, &R, &n) == 0) {
         free(d->pendL); free(d->pendR);
         d->pendL = L; d->pendR = R; d->pend_len = n; d->pend_idx = i;
+        snprintf(d->pend_name, sizeof d->pend_name, "%s", d->names[i]);
     }
 }
 
@@ -378,6 +458,7 @@ static void apply_pending(dsm_t *d) {
     d->smpL = d->pendL; d->smpR = d->pendR; d->smp_len = d->pend_len;
     d->smp_owned = 1;
     d->loaded_idx = d->pend_idx;
+    snprintf(d->loaded_name, sizeof d->loaded_name, "%s", d->pend_name);
     d->pendL = d->pendR = 0; d->pend_idx = -1;
 }
 
@@ -403,12 +484,10 @@ static void *dsm_create(int sr) {
     d->rotate_n = P[7].def_norm; d->vol_n = P[8].def_norm;
     d->trigdly_n = P[9].def_norm; d->triplet_n = P[10].def_norm;   /* v1.9.24: 未設定だと -100ms 扱いだった (ホスト経由では毎ブロック上書きされるので実害なし) */
     d->bpm = 120.f;
-    scan_dir(d);
-    /* 名前で保存する一覧も同じ走査結果にそろえる (v1.9.29) */
-    memcpy(g_scan.names, d->names, sizeof g_scan.names);
-    g_scan.n_files = d->n_files;
-    snprintf(g_scan_moddir, sizeof g_scan_moddir, "%s", sfx_module_dir());
-    g_scan_valid = 1;
+    /* 一覧は共有 (CUR) を写す (v1.10.0 Phase 5。以前はインスタンスを作るたびに走査していた)。
+     * ホストを通さない単体テストなどでまだ走査していなければ、ここで走査する */
+    list_ensure(&g_list[0]);
+    d->gen = 0;
     ensure_loaded(d);
     return d;
 }

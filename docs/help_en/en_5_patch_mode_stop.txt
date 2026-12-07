@@ -7,6 +7,15 @@ You can store up to 32
 patches and recall them any
 time just by pressing a pad.
 
+Your edits are saved to the
+current bank automatically,
+a moment after you stop.
+While "!Not saved!" shows at
+the bottom right nothing is
+saved (a Factory bank is
+open; use Patch Bank Save in
+System Settings).
+
 Arrange patches on the
 sequencer to build your own
 stutter/glitch effects.
@@ -126,35 +135,12 @@ Delete + Loop:
 ■ Settings
 Shift + Mute:
   Opens System Settings.
-  Seq Mode: switch patterns
-    after one cycle or now
-  Line In: mixes the audio
-    input into the module
-    (On/Off, default Off).
-    Leave it Off while
-    Move's input monitor is
-    on (it would sound twice).
-  MIDI Clock Out: sends MIDI
-    clock or not (On/Off).
-    Nothing is sent while
-    Move itself sends MIDI
-    clock.
-  MIDI Clock Delay: shifts
-    the MIDI clock it sends
-    by -100 to +100ms
-    (+ later, - earlier)
-  Punch-In Quantize: snaps
-    pad actions to the beat
-    during playback
-  Automation Slew: smooths
-    recorded FX Amount moves
-    (0-400%). From each step
-    head it moves to the new
-    value over this share of
-    one step.
-  Hold Delete and touch a
-    knob: puts that item
-    back to its default.
+  (File / Audio / MIDI /
+    Sequencer. Patch banks
+    are loaded and saved
+    there. Press Mute on
+    that screen for its
+    manual.)
 
 Session (≡) button:
   Returns to Edit Mode.

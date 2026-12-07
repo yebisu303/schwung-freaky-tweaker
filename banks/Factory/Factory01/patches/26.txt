@@ -1,0 +1,71 @@
+# Freaky Tweaker patch 26
+version 3
+used 1
+modified 1
+color 0 88 0
+row 0
+  fx filter
+  range 0 7
+  p cutoff 1.000000 0.247434
+  p reso 0.395970 0.300001
+  p type 0.000000 0.008629
+  p drive 0.000000 0.140000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c env_amt 0.500000
+  p env_amt 0.500000 0.500000
+  c env_atk 0.010000
+  p env_atk 0.010000 0.010000
+  c env_rel 0.083333
+  p env_rel 0.083333 0.083333
+  c env_sm 0.100000
+  p env_sm 0.100000 0.100000
+row 1
+  fx delay
+  range 0 7
+  focus 0.744063
+  curve 0.240740
+  p send 0.000000 1.000000
+  p time 0.000000 0.000000
+  c type 0.000000
+  p type 0.000000 0.000000
+  c sync 0.000000
+  p sync 0.000000 0.000000
+  p feedback 0.400000 0.400000
+  p tone 0.800000 0.800000
+  p return 0.300958 0.501667
+  c triplet 0.000000
+  p triplet 0.000000 0.000000
+row 2
+  fx warp
+  range 2 7
+  focus 0.485000
+  curve -0.245395
+  p length 0.000000 0.333333
+  p stretch 0.000000 0.666667
+  p trigger 1.000000 1.000000
+  c reset 0.589190
+  p reset 0.589190 0.589190
+  p fade 0.250000 0.250000
+  p out_gain 0.500000 0.500000
+  c sync 1.000000
+  p sync 1.000000 1.000000
+  c triplet 0.995000
+  p triplet 0.995000 0.995000
+row 3
+  fx filter
+  range 2 7
+  p cutoff 1.000000 0.295967
+  p reso 0.000000 0.497171
+  p type 0.000000 0.000000
+  p drive 0.000000 0.140000
+  p in_gain 1.000000 1.000000
+  p out_gain 0.500000 0.500000
+  c env_amt 0.807195
+  p env_amt 0.807195 0.807195
+  c env_atk 0.010000
+  p env_atk 0.010000 0.010000
+  c env_rel 0.083333
+  p env_rel 0.083333 0.083333
+  c env_sm 0.100000
+  p env_sm 0.100000 0.100000
