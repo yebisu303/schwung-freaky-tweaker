@@ -42,6 +42,7 @@
 #include "plugin_api_v1.h"
 #include "audio_fx_api_v2.h"   /* end_of_chain FX として動作させるため */
 #include "subfx.h"
+#include "view.h"
 #include "focus.h"
 #include "looper.h"
 #include "mapping.h"
@@ -272,7 +273,7 @@ typedef struct {
     int sys_menu;          /* 開いているか */
     int sys_level;         /* 0 = 最上段 (File / Audio / MIDI / Sequencer) / 1 = その中の項目 */
     int sys_cat;           /* 最上段のカーソル (0..3)。閉じても覚えている */
-    int sys_cur[4];        /* カテゴリごとの項目カーソル。閉じても覚えている */
+    int sys_cur[5];        /* カテゴリごとの項目カーソル。閉じても覚えている (v1.11.0: View を足して 5 つ) */
     int sys_edit;          /* 1 = 値を編集中 (ジョグ = 値の変更。画面では値を白黒反転) */
     /* Audio > Noise Gate (v1.11.0): Line In の音だけにかけるノイズゲート。Audio の一覧で押し込むと、もう 1 階層下の
      * ページ (Threshold / Attack / Hold / Release) に入る。処理は非表示の FX「NoiseGate」(subfx_mod.c) をそのまま使う */
@@ -281,6 +282,10 @@ typedef struct {
     int ng_thr_k;          /* Threshold: 0 = Off (ゲートを通さない) / 1..601 = -60.0〜0.0dB (0.1dB 刻み) */
     int ng_atk_k, ng_hold_k, ng_rel_k;   /* Attack / Hold / Release: 0..200 段 (norm = 段 / 200) */
     void *ng_fx;           /* ゲートのインスタンス (subfx "gate") */
+    /* View > Mode (v1.11.0): Patch Mode の Behaviour の行より下に何を出すか (Normal / Waveform / Oscilloscope / Spectrum) */
+    int view_mode;
+    fxm_view_t view;
+    int refresh_ms;        /* View > Refresh Rate: 画面側が status を読む間隔。20 = 50fps (既定) / 40 = 25fps */
     float ngL[MAX_FRAMES], ngR[MAX_FRAMES];
     /* --- File 配下 (Phase 3、SPEC §5): 階層 2 = バンク一覧。その上に確認ダイアログ / 通知が重なる --- */
     int sys_list_kind;     /* 一覧を開いた動作 (SYS_FILE_LOAD / SAVE / RENAME / DELETE) */
@@ -655,6 +660,8 @@ static void sys_settings_save(const fxm_t *m) {
     fprintf(f, "line_in %d\n", m->line_in_user);
     fprintf(f, "auto_slew %d\n", m->slew_k);
     fprintf(f, "bpm_auto %d\n", m->bpm_auto);
+    fprintf(f, "view_mode %d\n", m->view_mode);
+    fprintf(f, "refresh_ms %d\n", m->refresh_ms);
     fprintf(f, "ng_thresh %d\nng_attack %d\nng_hold %d\nng_release %d\n", m->ng_thr_k, m->ng_atk_k, m->ng_hold_k, m->ng_rel_k);   /* Noise Gate (Line In)。`bank` より前 */
     /* ↑ bpm_auto = v1.11.0: BPM の int / auto を覚える (ユーザー仕様。既定は auto) */
     /* 今のバンク (v1.10.0)。`bank <root>/<name>`。名前は空白を含みうるので行末までが値。
@@ -697,6 +704,8 @@ static void sys_settings_load(fxm_t *m) {
         else if (!strcmp(key, "line_in"))        m->line_in_user = val ? 1 : 0;
         else if (!strcmp(key, "auto_slew"))      m->slew_k = (val < 0) ? 0 : (val > 200 ? 200 : val);
         else if (!strcmp(key, "bpm_auto"))       m->bpm_auto = val ? 1 : 0;
+        else if (!strcmp(key, "refresh_ms"))     m->refresh_ms = (val >= 40) ? 40 : 20;
+        else if (!strcmp(key, "view_mode"))      m->view_mode = (val < 0) ? 0 : (val >= VIEW_N_MODES ? VIEW_N_MODES - 1 : val);
         else if (!strcmp(key, "ng_thresh"))      m->ng_thr_k = (val < 0) ? 0 : (val > NG_THR_MAX ? NG_THR_MAX : val);
         else if (!strcmp(key, "ng_attack"))      m->ng_atk_k = (val < 0) ? 0 : (val > NG_K_MAX ? NG_K_MAX : val);
         else if (!strcmp(key, "ng_hold"))        m->ng_hold_k = (val < 0) ? 0 : (val > NG_K_MAX ? NG_K_MAX : val);
@@ -2124,13 +2133,15 @@ enum { BMSG_NONE = 0, BMSG_LOADED, BMSG_SAVED, BMSG_RENAMED, BMSG_DELETED, BMSG_
 enum { SYS_SEQ_MODE = 0, SYS_LINE_IN, SYS_CLOCK_OUT, SYS_CLOCK_DELAY, SYS_PUNCH_Q, SYS_SLEW,
        SYS_FILE_LOAD, SYS_FILE_SAVE, SYS_FILE_RENAME, SYS_FILE_DELETE,
        SYS_NOISE_GATE,                                  /* Audio の行。押し込むと下のページへ (値は Threshold を表示するだけ) */
-       SYS_NG_THR, SYS_NG_ATK, SYS_NG_HOLD, SYS_NG_REL }; /* Noise Gate のページの 4 項目 */
+       SYS_NG_THR, SYS_NG_ATK, SYS_NG_HOLD, SYS_NG_REL,   /* Noise Gate のページの 4 項目 */
+       SYS_VIEW_MODE, SYS_VIEW_REFRESH };               /* View > Mode / Refresh Rate (v1.11.0) */
 #define SYS_NG_N 4
-#define SYS_N_CATS 4
+#define SYS_N_CATS 5
 typedef struct { const char *name; int n; int items[4]; } sys_cat_t;
 static const sys_cat_t SYS_CATS[SYS_N_CATS] = {
     { "File",      4, { SYS_FILE_LOAD, SYS_FILE_SAVE, SYS_FILE_RENAME, SYS_FILE_DELETE } },
     { "Audio",     2, { SYS_LINE_IN, SYS_NOISE_GATE } },
+    { "View",      2, { SYS_VIEW_MODE, SYS_VIEW_REFRESH } },                  /* Audio の次 (ユーザー指定) */
     { "MIDI",      2, { SYS_CLOCK_OUT, SYS_CLOCK_DELAY } },
     { "Sequencer", 3, { SYS_SEQ_MODE, SYS_PUNCH_Q, SYS_SLEW } },
 };
@@ -2151,11 +2162,13 @@ static const char *sys_item_name(int id) {
         case SYS_NG_ATK:      return "Attack";
         case SYS_NG_HOLD:     return "Hold";
         case SYS_NG_REL:      return "Release";
+        case SYS_VIEW_MODE:   return "Mode";
+        case SYS_VIEW_REFRESH: return "Refresh Rate";
     }
     return "";
 }
 /* 値を持つ項目か (File 配下の 4 つは値ではなく動作) */
-static int sys_item_is_value(int id) { return (id >= SYS_SEQ_MODE && id <= SYS_SLEW) || (id >= SYS_NG_THR && id <= SYS_NG_REL); }
+static int sys_item_is_value(int id) { return (id >= SYS_SEQ_MODE && id <= SYS_SLEW) || (id >= SYS_NG_THR && id <= SYS_NG_REL) || id == SYS_VIEW_MODE || id == SYS_VIEW_REFRESH; }
 static void sys_item_value(const fxm_t *m, int id, char *buf, size_t n) {
     buf[0] = 0;
     switch (id) {
@@ -2168,6 +2181,8 @@ static void sys_item_value(const fxm_t *m, int id, char *buf, size_t n) {
         case SYS_SLEW:        slew_format(m->slew_k, buf, (int)n); break;
         case SYS_NOISE_GATE:  ng_format(m, 0, buf, n); break;      /* Audio の一覧には今の Threshold (Off / dB) を出す */
         case SYS_NG_THR: case SYS_NG_ATK: case SYS_NG_HOLD: case SYS_NG_REL: ng_format(m, id - SYS_NG_THR, buf, n); break;
+        case SYS_VIEW_MODE:   snprintf(buf, n, "%s", view_mode_name(m->view_mode)); break;
+        case SYS_VIEW_REFRESH: snprintf(buf, n, "%s", m->refresh_ms >= 40 ? "25fps" : "50fps"); break;
         default: break;
     }
 }
@@ -2225,6 +2240,18 @@ static void sys_item_turn(fxm_t *m, int id, int delta, float acc) {
         if (v > 200) v = 200;
         if (v != m->slew_k) { m->slew_k = v; sys_settings_save(m); }
     }
+    else if (id == SYS_VIEW_REFRESH) {
+        /* View > Refresh Rate: 25fps (40ms) / 50fps (20ms)。右 = 50fps */
+        int v = (delta > 0) ? 20 : 40;
+        if (v != m->refresh_ms) { m->refresh_ms = v; sys_settings_save(m); }
+    }
+    else if (id == SYS_VIEW_MODE) {
+        /* View > Mode: 4 択。1 ノッチで 1 つ */
+        int v = m->view_mode + (delta > 0 ? 1 : -1);
+        if (v < 0) v = 0;
+        if (v >= VIEW_N_MODES) v = VIEW_N_MODES - 1;
+        if (v != m->view_mode) { m->view_mode = v; sys_settings_save(m); }
+    }
     else if (id >= SYS_NG_THR && id <= SYS_NG_REL) {
         /* Noise Gate: Threshold は 0.1dB 刻みで 601 段あるので、速く回したときの加速を 2 乗 (最大 16 段) にする。
          * ほかの 3 つは 200 段で、加速は Automation Slew と同じ (最大 4 段) */
@@ -2251,6 +2278,8 @@ static void sys_item_default(fxm_t *m, int id) {
     else if (id == SYS_PUNCH_Q && m->punch_quantize)     { m->punch_quantize = 0; m->punch_q_want = -1;
                                                            m->punch_q_off_next = 0; m->punch_q_on = 0; changed = 1; }
     else if (id == SYS_SLEW && m->slew_k)                { m->slew_k = 0; changed = 1; }
+    else if (id == SYS_VIEW_MODE && m->view_mode)        { m->view_mode = VIEW_NORMAL; changed = 1; }
+    else if (id == SYS_VIEW_REFRESH && m->refresh_ms != 20) { m->refresh_ms = 20; changed = 1; }
     else if (id == SYS_NG_THR && m->ng_thr_k)            { m->ng_thr_k = 0; changed = 1; }
     else if (id == SYS_NG_ATK && m->ng_atk_k != NG_ATK_DEF)   { m->ng_atk_k = NG_ATK_DEF; changed = 1; }
     else if (id == SYS_NG_HOLD && m->ng_hold_k != NG_HOLD_DEF) { m->ng_hold_k = NG_HOLD_DEF; changed = 1; }
@@ -3539,6 +3568,8 @@ static void *fxm_create(const char *module_dir, const char *config_json) {
      * 再起動すると On に戻っていた (v1.9.31 で修正) */
     m->clock_out_user = 1;     /* 既定 On */
     m->line_in_user = 1;       /* 既定 On (v1.11.0 でユーザー指示により Off から変更。v1.9.31〜v1.10.0 は Off) */
+    m->view_mode = VIEW_NORMAL; view_init(&m->view, (int)m->sr);
+    m->refresh_ms = 20;        /* 既定 50fps (ユーザーが実機で 80 / 40 / 20ms を比べて決定) */
     m->ng_thr_k = 0; m->ng_atk_k = NG_ATK_DEF; m->ng_hold_k = NG_HOLD_DEF; m->ng_rel_k = NG_REL_DEF;   /* Noise Gate: 既定 Off */
     m->bpm_auto = 1;           /* BPM は auto が既定 (v1.11.0、ユーザー仕様)。settings.txt の bpm_auto があればそれ */
     m->osc_vol_db = 0;         /* OSC 音量オフセット: 起動のたびに 0dB (保存しない。v1.9.38) */
@@ -5869,7 +5900,10 @@ static void fxm_process_block(void *inst, int16_t *io, int frames) {
         float r = out_clip(mixR[n]);
         io[2 * n]     = (int16_t)(l * 32767.f);
         io[2 * n + 1] = (int16_t)(r * 32767.f);
+        mixL[n] = l; mixR[n] = r;       /* View 用: クリップ後の値 (この後 mix は使わない) */
     }
+    /* View > Mode (v1.11.0): FX を通った後の出力を表示用に溜める (リングと列の更新だけ。FFT は読み出し側) */
+    view_feed(&m->view, mixL, mixR, frames, fxm_effective_bpm(m, 0));
 
     /* LEDs */
     if (m->leds_dirty) {
@@ -6296,6 +6330,8 @@ static int build_status(fxm_t *m, char *buf, int buflen) {
     char extra[720];
     {
         int eo = snprintf(extra, sizeof extra, "%s", kajs);
+        if (m->view_mode) eo += snprintf(extra + eo, sizeof extra - (size_t)eo, "\"view\":%d,", m->view_mode);   /* Normal のときは出さない */
+        if (m->refresh_ms != 20) eo += snprintf(extra + eo, sizeof extra - (size_t)eo, "\"poll\":%d,", m->refresh_ms);   /* 既定 (20ms) のときは出さない */
         if (m->sys_menu) {
             int cur = m->sys_level == 0 ? m->sys_cat : (m->sys_level == 1 ? (m->sys_sub ? m->sys_sub_cur : m->sys_cur[m->sys_cat]) : m->sys_list_cur);
             /* 5 つ目 = Noise Gate のページにいるか (v1.11.0。題を "Noise Gate" にする) */
@@ -6401,6 +6437,9 @@ static int fxm_get_param(void *inst, const char *key, char *buf, int buflen) {
     }
     if (strcmp(key, "ping") == 0)
         return snprintf(buf, (size_t)buflen, "pong");
+    /* Patch Mode の表示用データ (View > Mode が Normal 以外のときに ui.js が 80ms ごとに読む) */
+    if (strcmp(key, "view") == 0)
+        return view_format(&m->view, m->view_mode, now_samples(m), buf, buflen);
     if (strcmp(key, "amount") == 0)
         return snprintf(buf, (size_t)buflen, "%d", (int)(m->kamt[3] * 127.f + 0.5f));   /* K8 */
     if (strcmp(key, "ext_cc") == 0)

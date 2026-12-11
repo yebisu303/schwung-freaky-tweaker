@@ -101,6 +101,25 @@ Line-In Gate:
     starts to close
   Release: closing speed
 
+■ View
+Mode:
+  What the Patch Mode screen
+  shows below the Behaviour
+  line (default Normal).
+  Normal: the 4 FX rows
+  Waveform: scrolling
+    waveform (1 bar wide)
+  Oscilloscope: the last
+    46ms
+  Spectrum: 20Hz-20kHz
+    (-60 to 0dB)
+  All show the audio after
+  the FX.
+Refresh Rate:
+  How often the screen is
+  redrawn (50fps / 25fps,
+  default 50fps).
+
 ■ MIDI
 MIDI Clock Out:
   Sends MIDI clock or not

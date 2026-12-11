@@ -99,6 +99,26 @@ Line-In Gate:
 　　時間
 　Release: 閉じる速さ
 
+■ View
+Mode:
+　Patch Modeの画面で、
+　Behaviourの行より下に
+　何を出すか (初期値Normal)。
+　Normal: 4行のFX名
+　Waveform: 流れる波形
+　　(横幅 = 1小節)
+　Oscilloscope: 直近46msの
+　　波形
+　Spectrum: 20Hz〜20kHzの
+　　スペクトラム
+　　(縦は-60〜0dB)
+　FXを通った後の音を
+　表示します。
+Refresh Rate:
+　画面を書き換える速さ
+　(50fps / 25fps、
+　初期値50fps)。
+
 ■ MIDI
 MIDI Clock Out:
 　MIDIクロックを送出するか

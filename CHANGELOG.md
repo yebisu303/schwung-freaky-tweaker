@@ -18,6 +18,13 @@ Freaky Tweaker (Ableton Move / Schwung overtake module) の変更履歴。
 - **System Settings > Audio に「Line-In Gate」を追加**。Line In の音だけにかけるノイズゲート (Move 内部の音にはかけない)。
   押し込むと Threshold (Off、-60.0〜0.0dB) / Attack (0.1〜100ms) / Hold (0〜500ms) / Release (1〜1000ms) のページに入る。
   初期値は Off / 0.2ms / 100ms / 16ms。全バンク共通で保存する
+- **System Settings に「View」を追加** (Audio の次)。項目「Mode」で、Patch Mode の Behaviour の行より下に出すものを切り替える:
+  Normal (4 行の FX 名。これまでどおり) / Waveform (流れる波形。横幅 = 1 小節) / Oscilloscope (直近 46ms) /
+  Spectrum (20Hz〜20kHz を対数で 128 本、縦 -60〜0dB、ピークホールド 2 秒)。FX を通った後の音を表示する。
+  Waveform と Oscilloscope の縦は固定 2 倍 (-6dBFS で上下いっぱい)。
+  Normal 以外では行の FX 名、Looper の Mix ゲージ、`M: Manual`、`!Not saved!` は出さない
+- **画面の更新を 80ms → 20ms ごとに** (1 秒に約 12 回 → 50 回)。ゲージや View の表示がなめらかに動く。
+  System Settings > View > Refresh Rate で 50fps (20ms、初期値) / 25fps (40ms) を切り替えられる
 
 ## v1.10.0
 

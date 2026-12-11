@@ -15,7 +15,7 @@
 set -e
 cd "$(dirname "$0")/.."
 
-SRCS="dsp/fxmorph.c dsp/subfx_registry.c dsp/subfx_filter.c dsp/subfx_bitcrush.c dsp/subfx_delay.c dsp/subfx_reverb.c dsp/subfx_tapestop.c dsp/subfx_roll.c dsp/subfx_mod.c dsp/subfx_eq3.c dsp/subfx_shimmer.c dsp/fdn.c dsp/focus.c dsp/pvoc.c dsp/blur.c dsp/tstretch.c dsp/looper.c dsp/subfx_flanger.c dsp/subfx_noise.c dsp/subfx_effgate.c dsp/subfx_rhythm.c dsp/subfx_warp.c dsp/subfx_tapeecho.c dsp/subfx_dubsiren.c dsp/subfx_codec.c dsp/subfx_resynth.c dsp/subfx_euclidsampler.c dsp/subfx_pitchshift.c dsp/octaver.c dsp/subfx_particulizer.c dsp/subfx_midinote.c dsp/subfx_midicc.c dsp/subfx_midipc.c dsp/mapping.c dsp/clock.c dsp/autobpm.c dsp/patches.c dsp/bank.c dsp/seq.c dsp/leds.c dsp/palette_rgb.c"
+SRCS="dsp/fxmorph.c dsp/subfx_registry.c dsp/subfx_filter.c dsp/subfx_bitcrush.c dsp/subfx_delay.c dsp/subfx_reverb.c dsp/subfx_tapestop.c dsp/subfx_roll.c dsp/subfx_mod.c dsp/subfx_eq3.c dsp/subfx_shimmer.c dsp/fdn.c dsp/focus.c dsp/pvoc.c dsp/blur.c dsp/view.c dsp/tstretch.c dsp/looper.c dsp/subfx_flanger.c dsp/subfx_noise.c dsp/subfx_effgate.c dsp/subfx_rhythm.c dsp/subfx_warp.c dsp/subfx_tapeecho.c dsp/subfx_dubsiren.c dsp/subfx_codec.c dsp/subfx_resynth.c dsp/subfx_euclidsampler.c dsp/subfx_pitchshift.c dsp/octaver.c dsp/subfx_particulizer.c dsp/subfx_midinote.c dsp/subfx_midicc.c dsp/subfx_midipc.c dsp/mapping.c dsp/clock.c dsp/autobpm.c dsp/patches.c dsp/bank.c dsp/seq.c dsp/leds.c dsp/palette_rgb.c"
 # FXM_GENERATOR_MODE=1 を渡すと、古いSchwung向けに generator(Line Inのみ)として
 # ビルドする。既定は end_of_chain FX (Move本体の音にもかかる)。
 : "${FXM_GENERATOR_MODE:=0}"

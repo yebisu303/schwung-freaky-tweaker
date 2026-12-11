@@ -198,7 +198,7 @@ static void sys_back(void) { midi3(0xB0, 51, 127, 0); midi3(0xB0, 51, 0, 0); }
 static void sys_top(void) { int lv, ed; sys_state(&lv, 0, 0, &ed); if (ed) sys_click();
     /* 最上段に着くまで Back (Audio > Noise Gate のページは階層 1 のまま 1 段深いので、段数ではなく状態で見る。v1.11.0) */
     for (int i = 0; i < 4; i++) { sys_state(&lv, 0, 0, 0); if (lv <= 0) break; sys_back(); } }
-static const int SYS_OLD[6][2] = { { 3, 0 }, { 1, 0 }, { 2, 0 }, { 2, 1 }, { 3, 1 }, { 3, 2 } };   /* [カテゴリ, 項目] */
+static const int SYS_OLD[6][2] = { { 4, 0 }, { 1, 0 }, { 3, 0 }, { 3, 1 }, { 4, 1 }, { 4, 2 } };   /* v1.11.0: View が Audio の次に入り、MIDI = 3 / Sequencer = 4 */   /* [カテゴリ, 項目] */
 static void sys_goto(int k) { sys_top(); sys_jog(-8); sys_jog(SYS_OLD[k][0]); sys_click(); sys_jog(-8); sys_jog(SYS_OLD[k][1]); }
 /* 項目 k を n ノッチ回す (押し込みで編集に入り、回して、押し込みで確定) */
 static void sys_turn(int k, int n) { sys_goto(k); sys_click(); sys_jog(n); sys_click(); sys_top(); }
@@ -9658,6 +9658,175 @@ int main(void) {
         CHECK(g_reload < -900, "linein: a saved Off is read back after restarting the module (it does not return to the default On)");
         CHECK(co_kept, "sysmenu: MIDI Clock Out saved as Off stays Off after restarting the module (was reset to On in v1.9.27-30)");
     }
+    /* ======================= v1.11.0: System Settings > View > Mode (Patch Mode の表示: Normal / Waveform / Oscilloscope / Spectrum) ======================= */
+    {
+        static char b[4096], vw[600];
+        #define VST() API->get_param(inst, "status", b, sizeof b)
+        #define VGET() API->get_param(inst, "view", vw, sizeof vw)
+        /* Move 側 (io) に dBFS と周波数を指定してサインを nb ブロック流す (FX は通さない = 出力は入力と同じ) */
+        void run_vw(double db, double f, int nb) {
+            static long t = 0; double a = db > -900 ? 32767 * pow(10, db / 20) : 0;
+            for (int blk = 0; blk < nb; blk++) {
+                int16_t io[256];
+                for (int i = 0; i < 128; i++, t++) io[2*i] = io[2*i+1] = (int16_t)lrint(a * sin(2 * M_PI * f * t / 44100.0));
+                API->process_block(inst, io, 128);
+            }
+        }
+        if (system("rm -rf ./v1111vw && mkdir -p ./v1111vw/patches") != 0) { }
+        g_hbeat = -1.0;
+        inst = API->create_instance("./v1111vw", "{}");
+        API->set_param(inst, "move_settings_path", "./v1111vw/none.json");
+        HOST_BLOCKS(20);
+        /* 既定 Normal: status に view は無く、get_param("view") は空 */
+        VST(); int def_none = strstr(b, "\"view\":") == 0; int def_len = VGET();
+        /* System Settings: View は Audio の次、項目は Mode。右へ回すと Waveform → Oscilloscope → Spectrum で止まる */
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+        sys_top(); sys_jog(-8); sys_jog(2); sys_click();
+        VST(); int menu_ok = strstr(b, "\"pnames\":[\"Mode\",\"Refresh Rate\"]") && strstr(b, "\"pvals\":[\"Normal\",\"50fps\"]") && strstr(b, "\"sys\":[1,2,0,0,0]");
+        sys_click(); sys_jog(1); VST(); int m1 = strstr(b, "\"pvals\":[\"Waveform\",") && strstr(b, "\"view\":1,");
+        sys_jog(1); VST(); int m2 = strstr(b, "\"pvals\":[\"Oscilloscope\",") && strstr(b, "\"view\":2,");
+        sys_jog(1); VST(); int m3 = strstr(b, "\"pvals\":[\"Spectrum\",") && strstr(b, "\"view\":3,");
+        sys_jog(1); VST(); int m3b = strstr(b, "\"pvals\":[\"Spectrum\",") != 0;
+        sys_click();
+        char all[400] = ""; FILE *rf = fopen("./v1111vw/settings.txt", "r"); size_t nr = rf ? fread(all, 1, 399, rf) : 0; all[nr] = 0; if (rf) fclose(rf);
+        int saved3 = strstr(all, "view_mode 3\n") != 0;
+        /* Delete + ジョグ押し込みで Normal へ */
+        midi3(0xB0, 119, 127, 0); sys_click(); midi3(0xB0, 119, 0, 0); VST(); int reset_ok = strstr(b, "\"pvals\":[\"Normal\",") && !strstr(b, "\"view\":");
+        sys_click(); sys_jog(3); sys_click();            /* Spectrum に戻す */
+        midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);  /* 閉じる */
+
+        /* --- Spectrum: 1kHz 0 dBFS → その帯域のバーが 39 (= 0dB)、-20 dBFS → 26 (= -20dB)。離れた帯域は 0 --- */
+        int band_of(double f) { return (int)floor(128.0 * log(f / 20.0) / log(1000.0)); }
+        int b1k = band_of(1000.0), b100 = band_of(100.0), b10k = band_of(10000.0);
+        run_vw(-0.1, 1000, 200); int n = VGET();
+        int s_len = n, s_kind = vw[0];
+        int h0 = vw[1 + b1k] - '0', h0_lo = vw[1 + b100] - '0', h0_hi = vw[1 + b10k] - '0', p0 = vw[1 + 128 + b1k] - '0';
+        /* 音を止める: バーは 20 ドット / 秒で落ち、ピークは 2 秒そのまま、その後落ちる */
+        run_vw(-999, 1000, 172); VGET();                 /* 0.5 秒後 */
+        int h_05 = vw[1 + b1k] - '0', p_05 = vw[1 + 128 + b1k] - '0';
+        run_vw(-999, 1000, 172); VGET();                 /* 1.0 秒後 */
+        int h_10 = vw[1 + b1k] - '0';
+        for (int i = 0; i < 3; i++) { run_vw(-999, 1000, 86); VGET(); }   /* 約 1.75 秒後 */
+        int p_17 = vw[1 + 128 + b1k] - '0';
+        for (int i = 0; i < 6; i++) { run_vw(-999, 1000, 86); VGET(); }   /* 約 3.25 秒後 */
+        int p_32 = vw[1 + 128 + b1k] - '0';
+        for (int i = 0; i < 12; i++) { run_vw(-999, 1000, 86); VGET(); }
+        run_vw(-20, 1000, 200); VGET();
+        int h20 = vw[1 + b1k] - '0';
+        run_vw(-999, 1000, 1400);
+        for (int i = 0; i < 8; i++) { run_vw(-999, 100, 86); VGET(); }
+        run_vw(-6, 100, 200); VGET();                    /* 低域 (帯域がビンより狭い所): 100Hz -6 dBFS → 35 */
+        int h100 = vw[1 + b100] - '0';
+        printf("      view/spectrum: 1kHz 0dBFS -> band %d height %d (peak %d), 100Hz band %d, 10kHz band %d; after stopping 0.5s bar %d / peak %d, 1.0s bar %d, 1.75s peak %d, 3.25s peak %d; -20dBFS -> %d; 100Hz -6dBFS -> %d\n",
+               b1k, h0, p0, h0_lo, h0_hi, h_05, p_05, h_10, p_17, p_32, h20, h100);
+        CHECK(s_kind == 'S' && s_len == 257, "view: Spectrum returns 'S' + 128 bar heights + 128 peak heights");
+        CHECK(h0 == 39 && p0 == 39 && h0_lo == 0 && h0_hi == 0, "view/spectrum: a 0 dBFS 1kHz sine fills its band to the top (0dB) and leaves 100Hz / 10kHz empty");
+        CHECK(h20 == 26, "view/spectrum: -20 dBFS reads 26 of 39 dots (-60..0dB over 39 dots)");
+        CHECK(h100 >= 34 && h100 <= 36, "view/spectrum: a 100Hz sine at -6 dBFS reads about 35 dots (low bands are interpolated between FFT bins)");
+        CHECK(h_05 >= 27 && h_05 <= 31 && h_10 >= 17 && h_10 <= 21, "view/spectrum: bars fall at about 20 dots per second");
+        CHECK(p_05 == 39 && p_17 == 39 && p_32 < 30, "view/spectrum: the peak stays for 2 seconds, then falls");
+
+        /* --- Waveform: 'W' + 128 列 x (上端, 下端)。右端が今。1 小節 = 128 列 --- */
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+        sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_click(); sys_jog(-8); sys_jog(1); sys_click();
+        midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
+        VST(); double bpm = 120; { const char *q = strstr(b, "\"bpm\":"); if (q) bpm = atof(q + 6); }
+        int bar_blocks = (int)lrint(4 * 60.0 / bpm * 44100 / 128);     /* 1 小節のブロック数 */
+        run_vw(-999, 440, bar_blocks + 20);                            /* 1 小節ぶん無音 */
+        run_vw(-0.1, 440, bar_blocks / 4);                             /* 最後の 1 拍だけ鳴らす */
+        n = VGET();
+        int w_len = n, w_kind = vw[0], loud = 0, quiet = 0, loud_right = 1;
+        for (int x = 0; x < 128; x++) {
+            int t = vw[1 + 2 * x] - '0', bo = vw[2 + 2 * x] - '0';
+            if (t <= 1 && bo >= 37) { loud++; if (x < 90) loud_right = 0; } else if (t == 19 && bo == 19) quiet++;
+        }
+        printf("      view/waveform (%.1f BPM): after 1 bar of silence + 1 beat of a 0 dBFS sine: %d full-height columns (all at the right %d), %d silent columns\n", bpm, loud, loud_right, quiet);
+        CHECK(w_kind == 'W' && w_len == 257, "view: Waveform returns 'W' + 128 columns of (top, bottom)");
+        CHECK(loud >= 30 && loud <= 34 && loud_right && quiet >= 92, "view/waveform: the screen width is one bar - one beat of sound fills the right quarter (32 columns), the rest is a flat line");
+
+        /* --- Waveform の縦は固定 2 倍 (ユーザー指定): -6 dBFS で上下いっぱい、-20 dBFS は 0.1 x 2 x 19 = 4 ドットずつ --- */
+        {
+            int span(void) { VGET(); int lo = 99, hi = -1; for (int x = 0; x < 128; x++) { int t = vw[1 + 2 * x] - '0', bo = vw[2 + 2 * x] - '0'; if (t < lo) lo = t; if (bo > hi) hi = bo; } return hi - lo + 1; }
+            run_vw(-999, 440, bar_blocks + 20);
+            run_vw(-6, 440, bar_blocks + 20); int s6 = span();
+            run_vw(-20, 440, bar_blocks + 20); int s20 = span();
+            run_vw(-999, 440, 40); run_vw(-20, 440, 20); int s20b = span();   /* 無音の後でも同じ高さ (伸縮しない) */
+            printf("      view/waveform fixed x2: -6 dBFS fills %d of 39 rows, -20 dBFS %d rows (again after silence: %d)\n", s6, s20, s20b);
+            CHECK(s6 >= 38, "view/waveform: the height is a fixed x2 - a -6 dBFS signal fills the screen");
+            CHECK(s20 == 9 && s20b == 9, "view/waveform: -20 dBFS is 9 rows every time (the scale does not move with the signal)");
+            run_vw(-999, 440, bar_blocks + 20); VGET();
+        }
+
+        /* --- Oscilloscope: 'O' + 128 点。立ち上がりのゼロクロスから始まる --- */
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+        sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_click(); sys_jog(1); sys_click();
+        midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
+        run_vw(-0.1, 215.33, 100);                                     /* 215.33Hz = 2048 サンプルにちょうど 10 周期 */
+        n = VGET();
+        int o_len = n, o_kind = vw[0], y0 = vw[1] - '0', ymin = 99, ymax = -1, cross = 0;
+        for (int x = 0; x < 128; x++) { int y = vw[1 + x] - '0'; if (y < ymin) ymin = y; if (y > ymax) ymax = y;
+            if (x > 0 && (vw[x] - '0') > 19 && y <= 19) cross++; }
+        int y0b; run_vw(-0.1, 215.33, 37); VGET(); y0b = vw[1] - '0';  /* 別のタイミングで読んでも、頭は同じ位相 */
+        printf("      view/oscilloscope: 215.33Hz 0 dBFS -> first point y %d (centre 19), y range %d..%d, %d rising crossings in 128 points; read again later: first point y %d\n", y0, ymin, ymax, cross, y0b);
+        CHECK(o_kind == 'O' && o_len == 129, "view: Oscilloscope returns 'O' + 128 points");
+        CHECK(ymin <= 1 && ymax >= 37 && cross >= 9 && cross <= 10, "view/oscilloscope: 46ms across the screen (10 cycles of 215Hz), full scale = full height");
+        CHECK(abs(y0 - 19) <= 2 && abs(y0b - 19) <= 2, "view/oscilloscope: the trace starts at a rising zero crossing, so it stands still");
+        { int ymn = 99, ymx = -1; run_vw(-6, 215.33, 100); VGET();
+          for (int x = 0; x < 128; x++) { int y = vw[1 + x] - '0'; if (y < ymn) ymn = y; if (y > ymx) ymx = y; }
+          printf("      view/oscilloscope fixed x2: -6 dBFS -> y range %d..%d\n", ymn, ymx);
+          CHECK(ymn <= 1 && ymx >= 37, "view/oscilloscope: fixed x2 too (-6 dBFS fills the screen)"); }
+
+        /* 保存した Mode は再起動後も同じ */
+        API->destroy_instance(inst); inst = 0;
+        inst = API->create_instance("./v1111vw", "{}");
+        API->set_param(inst, "move_settings_path", "./v1111vw/none.json");
+        HOST_BLOCKS(20);
+        VST(); int reload_ok = strstr(b, "\"view\":2,") != 0;
+        /* FFT の時間 (Spectrum の読み出し 1 回) */
+        midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+        sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_click(); sys_jog(1); sys_click();
+        midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
+        run_vw(-6, 1000, 50);
+        { double vw_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6; }
+          double t0 = vw_ms(); for (int i = 0; i < 200; i++) VGET(); printf("      view/spectrum: one read (4096-point FFT + 128 bands) takes %.3f ms on this machine\n", (vw_ms() - t0) / 200); }
+        API->destroy_instance(inst); inst = 0;
+        printf("      view menu: default has no view in status (get_param view = %d chars), menu %d, Waveform %d, Oscilloscope %d, Spectrum %d (stops there %d), saved %d, Delete + jog press -> Normal %d, reload %d\n",
+               def_len, menu_ok, m1, m2, m3, m3b, saved3, reset_ok, reload_ok);
+        /* --- View > Refresh Rate: 50fps (20ms、既定) / 25fps (40ms)。25fps のときだけ status に poll: 40 --- */
+        {
+            if (system("rm -rf ./v1111rf && mkdir -p ./v1111rf/patches") != 0) { }
+            inst = API->create_instance("./v1111rf", "{}");
+            API->set_param(inst, "move_settings_path", "./v1111rf/none.json");
+            HOST_BLOCKS(20);
+            VST(); int d_none = strstr(b, "\"poll\":") == 0;
+            midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+            sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_jog(1);
+            VST(); int at_item = strstr(b, "\"sys\":[1,2,1,0,0]") != 0;
+            sys_click(); sys_jog(-1); VST(); int slow = strstr(b, "\"pvals\":[\"Normal\",\"25fps\"]") && strstr(b, "\"poll\":40,");
+            sys_jog(-1); VST(); int slow2 = strstr(b, "\"25fps\"") != 0;
+            sys_click();
+            char all2[400] = ""; FILE *rf2 = fopen("./v1111rf/settings.txt", "r"); size_t nr2 = rf2 ? fread(all2, 1, 399, rf2) : 0; all2[nr2] = 0; if (rf2) fclose(rf2);
+            int saved40 = strstr(all2, "refresh_ms 40\n") != 0;
+            API->destroy_instance(inst); inst = 0;
+            inst = API->create_instance("./v1111rf", "{}");
+            API->set_param(inst, "move_settings_path", "./v1111rf/none.json");
+            HOST_BLOCKS(20);
+            VST(); int reload40 = strstr(b, "\"poll\":40,") != 0;
+            midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+            sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_jog(1);
+            sys_click(); sys_jog(1); sys_click(); VST(); int fast = strstr(b, "\"pvals\":[\"Normal\",\"50fps\"]") && !strstr(b, "\"poll\":");
+            sys_click(); sys_jog(-1); sys_click();
+            midi3(0xB0, 119, 127, 0); sys_click(); midi3(0xB0, 119, 0, 0); VST(); int rst = strstr(b, "\"pvals\":[\"Normal\",\"50fps\"]") && !strstr(b, "\"poll\":");
+            API->destroy_instance(inst); inst = 0;
+            printf("      view refresh: default has no poll in status %d, item at View[1] %d, left -> 25fps + poll 40 %d (stops %d), saved %d, read back %d, right -> 50fps %d, Delete + jog press -> 50fps %d\n",
+                   d_none, at_item, slow, slow2, saved40, reload40, fast, rst);
+            CHECK(d_none && at_item && slow && slow2 && fast, "view: Refresh Rate switches 50fps (20ms, default, nothing in status) / 25fps (status carries poll 40)");
+            CHECK(saved40 && reload40 && rst, "view: Refresh Rate is saved in settings.txt and read back; Delete + jog press returns it to 50fps");
+        }
+        CHECK(def_none && def_len == 0, "view: at the default (Normal) the status carries no view and get_param(\"view\") is empty");
+        CHECK(menu_ok && m1 && m2 && m3 && m3b, "view: System Settings > View > Mode steps Normal / Waveform / Oscilloscope / Spectrum");
+        CHECK(saved3 && reset_ok && reload_ok, "view: the Mode is saved in settings.txt, Delete + jog press returns it to Normal, and it is read back after a restart");
+    }
     /* ======================= v1.11.0: System Settings > Audio > Noise Gate (Line In だけにかけるゲート) ======================= */
     {
         static char b[4096];
@@ -11760,12 +11929,12 @@ int main(void) {
         API->destroy_instance(inst);
         slurp(B_MOD "/settings.txt", st1, sizeof st1);
         CHECK(!strcmp(b, "User/Alpha ro=0 boot=1") && c3 == 41, "bank boot: no record (a v1.9.51 settings.txt) -> the first User bank");
-        CHECK(!strcmp(st1, "seq_mode 1\npunch_quantize 2\nclock_delay -7\nclock_out 0\nline_in 1\nauto_slew 77\nbpm_auto 1\nng_thresh 0\nng_attack 20\nng_hold 40\nng_release 80\nbank User/Alpha\n"),
-              "bank boot: the bank it opened is recorded, and the six existing settings keep their values (bpm_auto and the four Noise Gate values, new in v1.11.0, are added with their defaults)");
+        CHECK(!strcmp(st1, "seq_mode 1\npunch_quantize 2\nclock_delay -7\nclock_out 0\nline_in 1\nauto_slew 77\nbpm_auto 1\nview_mode 0\nrefresh_ms 20\nng_thresh 0\nng_attack 20\nng_hold 40\nng_release 80\nbank User/Alpha\n"),
+              "bank boot: the bank it opened is recorded, and the six existing settings keep their values (bpm_auto and the four Noise Gate values, new in v1.11.0, and view_mode are added with their defaults)");
         {   /* 旧版 (v1.9.51) の読み方 = 「語 + 整数」の組が崩れるまで。bank の行が最後なので 6 項目とも読める */
             FILE *f = fopen(B_MOD "/settings.txt", "r"); char key[64]; int val, nread = 0, slew = -1;
             if (f) { while (fscanf(f, "%63s %d", key, &val) == 2) { nread++; if (!strcmp(key, "auto_slew")) slew = val; } fclose(f); }
-            CHECK(nread == 11 && slew == 77, "bank boot: a v1.9.51 build still reads all six settings (and skips over bpm_auto and the four ng_* lines) from the new settings.txt");
+            CHECK(nread == 13 && slew == 77, "bank boot: a v1.9.51 build still reads all six settings (and skips over bpm_auto and the four ng_* lines) from the new settings.txt");
         }
 
         /* (4) 記録どおりのバンク (名前に空白) → 消すと User の先頭へ */
@@ -11913,13 +12082,13 @@ int main(void) {
         /* 開く: 最上段に 4 つのカテゴリ */
         SYS_OPEN(); ST(); sys_state(&lv, &cat, &cur, &ed);
         CHECK(strstr(b, "\"sys_menu\":1") && lv == 0 && cat == 0 && cur == 0 && ed == 0 &&
-              strstr(b, "\"pnames\":[\"File\",\"Audio\",\"MIDI\",\"Sequencer\"]") && strstr(b, "\"pvals\":[\"\",\"\",\"\",\"\"]"),
-              "sys: Shift+Mute opens the top level: File / Audio / MIDI / Sequencer");
+              strstr(b, "\"pnames\":[\"File\",\"Audio\",\"View\",\"MIDI\",\"Sequencer\"]") && strstr(b, "\"pvals\":[\"\",\"\",\"\",\"\",\"\"]"),
+              "sys: Shift+Mute opens the top level: File / Audio / View / MIDI / Sequencer (View added after Audio in v1.11.0)");
         /* ジョグ = カーソル移動 (端で止まる) */
         sys_jog(2); sys_state(&lv, &cat, &cur, &ed); int c2 = cat;
         sys_jog(10); sys_state(&lv, &cat, &cur, &ed); int c3 = cat;
         sys_jog(-10); sys_state(&lv, &cat, &cur, &ed);
-        CHECK(c2 == 2 && c3 == 3 && cat == 0 && lv == 0, "sys: the jog moves the cursor through the categories and stops at both ends");
+        CHECK(c2 == 2 && c3 == 4 && cat == 0 && lv == 0, "sys: the jog moves the cursor through the categories and stops at both ends");
         /* File: 4 つの動作 (値なし)。Phase 2 では押し込んでも何も起きない */
         sys_click(); ST(); sys_state(&lv, &cat, &cur, &ed);
         int file_ok = lv == 1 && cat == 0 && strstr(b, "\"pnames\":[\"Patch Bank Load\",\"Patch Bank Save\",\"Patch Bank Rename\",\"Patch Bank Delete\"]") &&
@@ -11930,9 +12099,10 @@ int main(void) {
         CHECK(file_ok && in_list && lv == 1 && cur == 1 && ed == 0, "sys: File lists Patch Bank Load / Save / Rename / Delete (actions without a value; pressing opens the bank list)");
         /* 各カテゴリの中身 */
         sys_back(); sys_jog(1); sys_click(); ST(); int audio_ok = strstr(b, "\"pnames\":[\"Line In\",\"Line-In Gate\"]") && strstr(b, "\"pvals\":[\"On\",\"Off\"]");   /* 既定 On (v1.11.0) */
+        sys_back(); sys_jog(1); sys_click(); ST(); int view_ok = strstr(b, "\"pnames\":[\"Mode\",\"Refresh Rate\"]") && strstr(b, "\"pvals\":[\"Normal\",\"50fps\"]");   /* v1.11.0: Audio の次 */
         sys_back(); sys_jog(1); sys_click(); ST(); int midi_ok = strstr(b, "\"pnames\":[\"MIDI Clock Out\",\"MIDI Clock Delay\"]") && strstr(b, "\"pvals\":[\"On\",\"+0ms\"]");
         sys_back(); sys_jog(1); sys_click(); ST(); int seq_ok = strstr(b, "\"pnames\":[\"Seq Mode\",\"Punch-In Quantize\",\"Automation Slew\"]") && strstr(b, "\"pvals\":[\"Standard\",\"Off\",\"0%\"]");
-        CHECK(audio_ok && midi_ok && seq_ok, "sys: Audio = Line In / MIDI = MIDI Clock Out, MIDI Clock Delay / Sequencer = Seq Mode, Punch-In Quantize, Automation Slew");
+        CHECK(audio_ok && view_ok && midi_ok && seq_ok, "sys: Audio = Line In, Line-In Gate / View = Mode / MIDI = MIDI Clock Out, MIDI Clock Delay / Sequencer = Seq Mode, Punch-In Quantize, Automation Slew");
         /* 項目の上では、ジョグは移動だけ (値は変わらない)。押し込みで編集 → ジョグで値 → 押し込みで確定 */
         sys_jog(1); ST(); sys_state(&lv, &cat, &cur, &ed);
         int moved_only = cur == 1 && ed == 0 && strstr(b, "\"punch_q\":0");
@@ -11947,17 +12117,17 @@ int main(void) {
         /* Back: 編集中 → 編集を終える (値はそのまま) / 項目 → 最上段 / 最上段 → 閉じる */
         sys_jog(-1); sys_click(); sys_jog(1); sys_back(); ST(); sys_state(&lv, &cat, &cur, &ed);
         int b1 = lv == 1 && ed == 0 && strstr(b, "\"punch_q\":3") && strstr(b, "\"sys_menu\":1");
-        sys_back(); ST(); sys_state(&lv, &cat, &cur, &ed); int b2 = lv == 0 && cat == 3 && strstr(b, "\"sys_menu\":1");
+        sys_back(); ST(); sys_state(&lv, &cat, &cur, &ed); int b2 = lv == 0 && cat == 4 && strstr(b, "\"sys_menu\":1");
         sys_back(); ST();
         CHECK(b1 && b2 && strstr(b, "\"sys_menu\":0") && strstr(b, "\"behaviour\":0"),
               "sys: Back steps out one level at a time (edit -> items -> top -> closed) and does not switch the Behaviour");
         /* カーソルは覚えている: 開き直すと同じ場所。値の編集だけは終わっている */
-        SYS_OPEN(); sys_state(&lv, &cat, &cur, &ed); int r1 = lv == 0 && cat == 3;
+        SYS_OPEN(); sys_state(&lv, &cat, &cur, &ed); int r1 = lv == 0 && cat == 4;
         sys_click(); sys_state(&lv, &cat, &cur, &ed); int r2 = lv == 1 && cur == 1;
         sys_click();                                   /* 編集中のまま Shift + Mute で閉じる */
         SYS_OPEN(); ST(); int closed = strstr(b, "\"sys_menu\":0") != 0;
         SYS_OPEN(); sys_state(&lv, &cat, &cur, &ed);
-        CHECK(r1 && r2 && closed && lv == 1 && cat == 3 && cur == 1 && ed == 0,
+        CHECK(r1 && r2 && closed && lv == 1 && cat == 4 && cur == 1 && ed == 0,
               "sys: Shift+Mute closes it too, and reopening returns to the same level and cursor (not editing)");
         /* ノブ 1〜8 では何も変わらない (K8 の FX Amount は従来どおり)。ノブに触れても枠は出ない */
         {
@@ -13024,7 +13194,7 @@ int main(void) {
         static char b[16384];
         #define ST6() API->get_param(inst, "status", b, sizeof b)
         #define SYS6() do { midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0); run_blocks(2, 0); } while (0)
-        #define SYS_TOP6 "\"pnames\":[\"File\",\"Audio\",\"MIDI\",\"Sequencer\"],\"pvals\":[\"\",\"\",\"\",\"\"],\"pnorm\":[]"
+        #define SYS_TOP6 "\"pnames\":[\"File\",\"Audio\",\"View\",\"MIDI\",\"Sequencer\"],\"pvals\":[\"\",\"\",\"\",\"\",\"\"],\"pnorm\":[]"
         #define HOME6 "\"edit_row\":-1,\"edit_end\":0,\"common_row\":-1,\"fxsel_row\":-1"
         #define IN_SYS6()  (strstr(b, "\"sys_menu\":1") && strstr(b, SYS_TOP6) && strstr(b, "\"sys\":[0,") && strstr(b, "\"common_row\":-1,\"fxsel_row\":-1") && strstr(b, "\"edit_row\":-1") && strstr(b, "\"loop_set\":0") && strstr(b, "\"list\":null"))
         #define IN_HOME6() (strstr(b, "\"sys_menu\":0") && strstr(b, "\"common_row\":-1,\"fxsel_row\":-1") && strstr(b, "\"edit_row\":-1") && strstr(b, "\"loop_set\":0") && strstr(b, "\"patch_mode\":0") && !strstr(b, "\"File\""))
@@ -13049,8 +13219,8 @@ int main(void) {
         SYS6(); ST6();
         CHECK(in_common && IN_SYS6() && !strstr(b, "Amt Curve"), "sysmenu anywhere: from the Common screen");
         midi3(0x80, 1, 0, 0);
-        sys_jog(-8); sys_jog(3); sys_click(); ST6();
-        CHECK(strstr(b, "\"pnames\":[\"Seq Mode\",\"Punch-In Quantize\",\"Automation Slew\"]") && strstr(b, "\"sys\":[1,3,"),
+        sys_jog(-8); sys_jog(4); sys_click(); ST6();
+        CHECK(strstr(b, "\"pnames\":[\"Seq Mode\",\"Punch-In Quantize\",\"Automation Slew\"]") && strstr(b, "\"sys\":[1,4,"),
               "sysmenu anywhere: after coming from the Common screen, entering Sequencer lists its three items");
         sys_back();
         SYS6(); ST6();

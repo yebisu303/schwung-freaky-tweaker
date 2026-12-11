@@ -27,7 +27,7 @@ import {
 import { setLED, setButtonLED } from '/data/UserData/schwung/shared/input_filter.mjs';
 
 
-const FX_LIST_POLL_MS = 80;
+const FX_LIST_POLL_MS = 20;   /* status と View のデータを読む間隔。v1.11.0 で 80 → 20ms (ユーザーが実機で 80 / 40 / 20 を比べて決定、2026-12-11) */
 
 /* FX Amount のフルレンジ分割数。値を大きくするほど、端から端まで回すのに
  * 必要な回転量が増える(=解像度が上がる)。回転速度による加速は別途掛かる。
@@ -538,12 +538,16 @@ globalThis.init = function () {
 
 function poll() {
     const now = Date.now();
-    if (now - lastPoll < FX_LIST_POLL_MS) return;
+    /* 読む間隔は System Settings > View > Refresh Rate (50fps = 20ms が既定。25fps のとき status に poll: 40) */
+    if (now - lastPoll < ((status && status.poll) ? (status.poll | 0) : FX_LIST_POLL_MS)) return;
     lastPoll = now;
     try {
         // 診断: DSPが生きているか
-        try { diag.ping = String(host_module_get_param("ping")); }
-        catch (e) { diag.ping = "throw"; }
+        /* 生存確認の読み出しは、status がまだ取れていない間だけ (20ms ごとの読み出しを 1 つ減らす。get_param は実機で 1 回 約 2.8ms) */
+        if (status === null) {
+            try { diag.ping = String(host_module_get_param("ping")); }
+            catch (e) { diag.ping = "throw"; }
+        }
 
         const s = host_module_get_param("status");
         diag.rawType = (s === null) ? "null" : typeof s;
@@ -558,6 +562,59 @@ function poll() {
         needsRedraw = true;
     }
     needsRedraw = needsRedraw || (status === null); // 待機画面は診断を毎回更新
+    pollView();
+}
+
+/* ---- View > Mode (v1.11.0) ----
+ * Patch Mode の Behaviour の行より下 (y=25〜63、128x39 ドット) に、FX を通った後の音の
+ * 波形 / オシロスコープ / スペクトラムを出す。データは DSP の get_param("view") を status と同じ間隔 (FX_LIST_POLL_MS) で読む。
+ * 1 文字 = 1 値 ('0' + 値)、先頭 1 文字が種類 (W / O / S)。Normal のとき status に view は無い */
+const VIEW_TOP = 25, VIEW_H = 39, VIEW_W = 128;
+let viewRaw = "";
+function viewShown() {
+    return !!(status && (status.view | 0) && (status.patch_mode || status.shift) &&
+              !status.help && !status.sys_menu && !status.loop_set && !(status.ka >= 0));
+}
+function pollView() {
+    if (!viewShown()) { viewRaw = ""; return; }
+    try {
+        const v = String(host_module_get_param("view") || "");
+        if (v !== viewRaw) { viewRaw = v; needsRedraw = true; }
+    } catch (e) {}
+}
+/* clipTop: Behaviour が白黒反転 (Punch-In / Punch-In Rec) のとき、反転の箱 (y=16〜24) と波形の間を 1 ドット空ける。
+ * 倍率は変えず、一番上の行 (y=25) だけ描かない (ユーザー指定 2026-12-11) */
+function drawView(clipTop) {
+    const v = viewRaw, k = v.charAt(0);
+    const at = (i) => v.charCodeAt(i) - 48;
+    const vline = (x, y, h) => {
+        if (clipTop && y <= VIEW_TOP) { h -= (VIEW_TOP + 1 - y); y = VIEW_TOP + 1; }
+        if (h > 0) fill_rect(x, y, 1, h, 1);
+    };
+    if (k === "W" && v.length >= 1 + 2 * VIEW_W) {
+        /* 流れる波形: 列ごとに上端〜下端の縦線 */
+        for (let x = 0; x < VIEW_W; x++) {
+            const t = at(1 + 2 * x), b = at(2 + 2 * x);
+            vline(x, VIEW_TOP + t, b - t + 1);
+        }
+    } else if (k === "O" && v.length >= 1 + VIEW_W) {
+        /* オシロスコープ: 隣の点との間を縦線でつなぐ */
+        let py = at(1);
+        for (let x = 0; x < VIEW_W; x++) {
+            const y = at(1 + x);
+            const a = Math.min(py, y), b = Math.max(py, y);
+            vline(x, VIEW_TOP + a, b - a + 1);
+            py = y;
+        }
+    } else if (k === "S" && v.length >= 1 + 2 * VIEW_W) {
+        /* スペクトラム: 下からのバーと、ピークホールドの点 */
+        const base = VIEW_TOP + VIEW_H;
+        for (let x = 0; x < VIEW_W; x++) {
+            const h = at(1 + x), pk = at(1 + VIEW_W + x);
+            if (h > 0) vline(x, base - h, h);
+            if (pk > 0 && pk > h) vline(x, base - pk, 1);
+        }
+    }
 }
 
 /* クロスフェーダー形状のゲージ。
@@ -970,7 +1027,7 @@ const HELP_IMG = {
     common:  [ { file: "help_common_en.png",  h: 1984 }, { file: "help_common_ja.png",  h: 1840 } ],
     patch:   [ { file: "help_patch_en.png",   h: 1840 }, { file: "help_patch_ja.png",   h: 1828 } ],
     playing: [ { file: "help_playing_en.png", h: 1468 }, { file: "help_playing_ja.png", h: 1480 } ],
-    system:  [ { file: "help_system_en.png",  h: 1624 }, { file: "help_system_ja.png",  h: 1648 } ],   /* v1.10.0。v1.11.0 で Line-In Gate を追記 */
+    system:  [ { file: "help_system_en.png",  h: 1852 }, { file: "help_system_ja.png",  h: 1888 } ],   /* v1.10.0。v1.11.0 で Line-In Gate と View を追記 */
 };
 /* いまの表示言語 (status から。既定は日本語) */
 function helpLang() { return (status && status.help_lang === 0) ? 0 : 1; }
@@ -1079,7 +1136,7 @@ function settingValueX(v) { return rightX(v) - 2; }
  * status.sys = [階層 (0 = 最上段 / 1 = 項目), カテゴリ, その階層のカーソル, 値を編集中か]、pnames / pvals = その階層の行。
  * 見出しは最上段が "System Settings"、その下はカテゴリ名。カーソルの行は Edit Mode と同じ枠 (draw_rect)、
  * 値の編集中は値だけを白黒反転 (文字 + 周囲 1 ドットを白で塗り、黒で描く。広い面積は塗らない: 液晶に線が出る) */
-const SYS_CATS = ["File", "Audio", "MIDI", "Sequencer"];
+const SYS_CATS = ["File", "Audio", "View", "MIDI", "Sequencer"];   /* v1.11.0: View を Audio の次に */
 function drawSystemMenu() {
     const sys = status.sys || [0, 0, 0, 0];
     const lv = sys[0] | 0, cat = sys[1] | 0, cur = sys[2] | 0, edit = sys[3] | 0;
@@ -1202,6 +1259,9 @@ function drawPatchSelect() {
     /* Behaviour の下に行サマリ。行間を 1 ドット詰めて (9 → 8)、
      * 一番下に Looper の Mix ゲージを置く余地を作る。
      * RGB値と (thru) はパッドを見れば分かるので出さない。 */
+    /* View > Mode が Normal 以外: ここから下は波形 / オシロスコープ / スペクトラムだけ
+     * (行サマリ、Looper の Mix ゲージ、"M: Manual"、"!Not saved!" は出さない。ユーザー指定) */
+    if (status.view | 0) { drawView(inv); return; }
     drawRowSummary(25, 8);
 
     /* Looper の Mix ゲージ。録音中か録音済みのときだけ、画面の一番下に出す。
@@ -1433,7 +1493,7 @@ globalThis.tick = function () {
 
         /* テンポ LED (Step6 の下)。DSP が拍を判定し、status の beat_n (点灯回数) が
          * 増えた瞬間に点灯 → 次のティックで消灯する。
-         * UI のポーリングは 80ms なので厳密な 10ms にはできないが、
+         * UI のポーリングは 20ms (v1.11.0。それまでは 80ms) なので厳密な 10ms にはできないが、
          * 「短く光る」感じは出る。 */
         try {
             const n = status.beat_n | 0;

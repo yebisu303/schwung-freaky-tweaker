@@ -62,6 +62,7 @@ globalThis.host_module_get_param = (k) => {
   if (k === "leds") return new Array(32).fill(0).join(",");
   if (k === "steps") return new Array(16).fill(0).join(",");
   if (k === "syncdiag") return JSON.stringify({err:0,errmax:0,pos:0,beat:0,blocks:10,frames:1280,bpm:120});
+  if (k === "view") return globalThis.__view || "";
   if (k === "fx_list") return JSON.stringify(["Filter","BitCrush","Saturat"]);
   return null;
 };
@@ -81,7 +82,7 @@ let failures = 0;
   const KINDS = { main: {}, fxsel: { fxsel_row: 1, fxsel_idx: 3 }, morph: { edit_row: 1, edit_end: 0 }, common: { common_row: 1 },
                   patch: { patch_mode: 1, seq_run: 0 }, playing: { patch_mode: 1, seq_run: 1 },
                   /* v1.10.0: System Settings を開いているときはその説明 (下に Common 画面が残っていても) */
-                  system: { sys_menu: 1, sys: [0, 0, 0, 0], common_row: 1, pnames: ["File", "Audio", "MIDI", "Sequencer"], pvals: ["", "", "", ""] } };
+                  system: { sys_menu: 1, sys: [0, 0, 0, 0], common_row: 1, pnames: ["File", "Audio", "View", "MIDI", "Sequencer"], pvals: ["", "", "", "", ""] } };
   const saveImg = globalThis.draw_image;
   let imgCalls = [];
   globalThis.draw_image = (path, x, y, w, v) => { imgCalls.push([path, x, y]); return path.indexOf("splash") < 0 ? 1 : 0; };
@@ -191,7 +192,7 @@ const scenarios = {
   "steppeek":     { seq_run: 1, seq_rec: 0, punch_rec: 0, step_peek: 17 },
   "loop_rec":       { patch_mode: 1, loop_state: 1, loop_mix: 0.5 },
   "loop_ready":     { patch_mode: 1, loop_state: 2, loop_mix: 0.8, loop_bars: 4 },
-  "sys_menu":       { sys_menu: 1, sys: [0, 0, 0, 0], pnames: ["File", "Audio", "MIDI", "Sequencer"], pvals: ["", "", "", ""] },
+  "sys_menu":       { sys_menu: 1, sys: [0, 0, 0, 0], pnames: ["File", "Audio", "View", "MIDI", "Sequencer"], pvals: ["", "", "", "", ""] },
   "sample_list":    { common_row: 1, list: { cur: 4, n: 20, first: 1, items: ["kick_01","kick_02","snare_a","snare_b","hat_closed","hat_open","clap"] } },
   "sample_list_dir":{ common_row: 1, list: { cur: 2, n: 15, first: 0, items: ["kick_01","kicks/"," bd_808"," bd_909","hats/"," hh_closed_lon.._test","clap"] } },
   "sys_bank_list":  { sys_menu: 1, sys: [2, 0, 3, 0], list: { cur: 3, n: 4, sel: 5, title: "Patch Bank Load", items: ["Factory/", "  Factory01", "User/", "  Alpha", "  Beta", " *User20261202"] } },
@@ -201,7 +202,7 @@ const scenarios = {
                       dlg: { t: 2, sel: 0, msg: ["Load another bank", "first.", ""] } },
   "sys_naming":     { sys_menu: 1, sys: [2, 0, 0, 0], name: { t: "Save to New", s: "MyBank", pg: 0, lbl: "abc", k: "abcdefghijklmnopqrstuvwxyz", cur: 12 } },
   "bank_queued":    { patch_mode: 1, seq_run: 1, bank_q: 1 },
-  "sys_menu_items": { sys_menu: 1, sys: [1, 3, 1, 1], pnames: ["Seq Mode", "Punch-In Quantize", "Automation Slew"], pvals: ["Standard", "Off", "0%"] },
+  "sys_menu_items": { sys_menu: 1, sys: [1, 4, 1, 1], pnames: ["Seq Mode", "Punch-In Quantize", "Automation Slew"], pvals: ["Standard", "Off", "0%"] },
   "loop_settings":  { loop_set: 1, loop_state: 2,
                       pnames: ["Loop Len", "Mode", "Fade"],
                       pvals: ["1bar", "Repitch", "10%"] },
@@ -343,14 +344,15 @@ for (const [name, over] of Object.entries(scenarios)) {
   };
   /* v1.10.0 Phase 2: System Settings は 2 階層。行は y=14 から 8 ドットおき、カーソルの行に枠 (0, y-2, 128, 11)、
    * 値の編集中は値だけ白黒反転 (文字 + 周囲 1 ドット)。ノブに触れても枠は出ない (ノブでの操作は廃止) */
-  const cats = ["File", "Audio", "MIDI", "Sequencer"];
+  const cats = ["File", "Audio", "View", "MIDI", "Sequencer"];
   const levels = [
-    { title: "System Settings", cat: 0, lv: 0, names: cats, vals: ["", "", "", ""] },
+    { title: "System Settings", cat: 0, lv: 0, names: cats, vals: ["", "", "", "", ""] },
     { title: "File", cat: 0, lv: 1, names: ["Patch Bank Load", "Patch Bank Save", "Patch Bank Rename", "Patch Bank Delete"], vals: ["", "", "", ""] },
     { title: "Audio", cat: 1, lv: 1, names: ["Line In", "Line-In Gate"], vals: ["On", "Off"] },
     { title: "Line-In Gate", cat: 1, lv: 1, sub: 1, names: ["Threshold", "Attack", "Hold", "Release"], vals: ["-60.0dB", "100.0ms", "500ms", "1000ms"] },   /* Audio > Noise Gate (v1.11.0) */
-    { title: "MIDI", cat: 2, lv: 1, names: ["MIDI Clock Out", "MIDI Clock Delay"], vals: ["On", "+100ms"] },
-    { title: "Sequencer", cat: 3, lv: 1, names: ["Seq Mode", "Punch-In Quantize", "Automation Slew"], vals: ["DirectJump", "1/16", "400%"] },
+    { title: "View", cat: 2, lv: 1, names: ["Mode", "Refresh Rate"], vals: ["Oscilloscope", "50fps"] },   /* v1.11.0 */
+    { title: "MIDI", cat: 3, lv: 1, names: ["MIDI Clock Out", "MIDI Clock Delay"], vals: ["On", "+100ms"] },
+    { title: "Sequencer", cat: 4, lv: 1, names: ["Seq Mode", "Punch-In Quantize", "Automation Slew"], vals: ["DirectJump", "1/16", "400%"] },
   ];
   let worst = 99, bad = [], shots = 0;
   for (const L of levels) for (let cur = 0; cur < L.names.length; cur++) for (const edit of (L.lv === 1 && L.vals[cur] ? [0, 1] : [0])) {
@@ -376,7 +378,8 @@ for (const [name, over] of Object.entries(scenarios)) {
     }
     const boxes = R.filter(r => r[0] === 0 && r[2] === 128 && r[3] === 11);
     if (boxes.length !== 1 || boxes[0][1] !== 14 + cur * 8 - 2 || boxes[0][1] + boxes[0][3] > 64) bad.push(`${tag}: cursor box ${JSON.stringify(boxes)}`);
-    if (F.some(f => f[2] * f[3] > 60 * 9)) bad.push(`${tag}: a large white area`);
+    /* 反転の箱の上限。v1.11.0 で 60 → 72 ドット幅に (View > Mode の "Oscilloscope" の箱が 68 ドット。それまでの最大は DirectJump の 58) */
+    if (F.some(f => f[2] * f[3] > 72 * 9)) bad.push(`${tag}: a large white area`);
     if (O.length) bad.push(`${tag}: overflow ` + O.join("|"));
   }
   console.log((bad.length ? "FAIL " : "ok   ") + `sysmenu_layout: ${shots} screens (top + 4 categories, every cursor row, value editing) - rows from y=14, one cursor box per screen, only the edited value is inverted, name-to-value gap >= ${worst}px, values end by x=125` + (bad.length ? " " + bad.slice(0, 5).join("; ") : ""));
@@ -523,6 +526,43 @@ for (const [name, over] of Object.entries(scenarios)) {
     const ok = m0 && m0[0] === 2 && m0[1] === 57 && m0[1] - lastRowBottom === 2 && !m2 && r0.O.length === 0 && !r0.O.length;
     console.log((ok ? "ok   " : "FAIL ") + `patch_manual: "M: Manual" at (${m0 ? m0[0] + "," + m0[1] : "-"}) without a loop (row 4 ends at y=${lastRowBottom}, 1 dot gap), hidden while the Looper gauge is shown`);
     if (!ok) failures++;
+  }
+  /* v1.11.0: View > Mode。Normal 以外では Behaviour の行より下 (y=25〜63) が波形 / オシロスコープ / スペクトラムだけになる
+   * (行サマリ、Looper の Mix ゲージ、"M: Manual"、"!Not saved!" は出さない)。128 列すべてに描き、y=25〜63 からはみ出さない */
+  {
+    const ch = (v) => String.fromCharCode(48 + v);
+    const idx = Array.from({ length: 128 }, (_, i) => i);
+    const data = {
+      1: "W" + idx.map(i => ch(i % 20) + ch(38 - (i % 20))).join(""),
+      2: "O" + idx.map(i => ch((i * 7) % 39)).join(""),
+      3: "S" + idx.map(i => ch(1 + (i % 39))).join("") + idx.map(i => ch(Math.min(39, 4 + (i % 39)))).join(""),
+    };
+    const bad = [];
+    for (const mode of [1, 2, 3]) {
+      globalThis.__view = data[mode];
+      const r = await lastFrame({ patch_mode: 1, view: mode, loop_state: 2, loop_mix: 0.5, loop_bars: 4, bank_ro: 1, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
+      const low = r.P.filter(p => p[1] >= 25).map(p => p[2]);
+      const beh = r.P.some(p => p[2] === "Behaviour: ");
+      const fs = r.F.filter(f => f[1] >= 25);
+      const cols = new Set(); let inside = true;
+      for (const f of fs) { for (let x = f[0]; x < f[0] + f[2]; x++) cols.add(x); if (f[0] < 0 || f[0] + f[2] > 128 || f[1] < 25 || f[1] + f[3] > 64 || f[3] < 1) inside = false; }
+      if (low.length || !beh || cols.size !== 128 || !inside || r.O.length) bad.push(`mode ${mode}: text below y=25 ${JSON.stringify(low)}, Behaviour ${beh}, columns ${cols.size}, inside ${inside}`);
+    }
+    /* Behaviour が白黒反転 (Punch-In) のとき: 反転の箱 (y=16〜24) と波形の間を 1 ドット空ける = y=25 の行には描かない (ユーザー指定) */
+    for (const mode of [1, 2, 3]) {
+      globalThis.__view = mode === 1 ? "W" + idx.map(() => ch(0) + ch(38)).join("") : mode === 2 ? "O" + idx.map(i => ch(i % 2 ? 0 : 38)).join("") : "S" + idx.map(() => ch(39)).join("") + idx.map(() => ch(39)).join("");
+      const rt = await lastFrame({ patch_mode: 1, view: mode, behaviour: 0, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
+      const rp = await lastFrame({ patch_mode: 1, view: mode, behaviour: 1, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
+      const topT = rt.F.filter(f => f[1] === 25 && f[2] === 1).length, topP = rp.F.filter(f => f[1] <= 25 && f[1] + f[3] > 25 && f[2] === 1).length;
+      const startP = rp.F.filter(f => f[1] === 26 && f[2] === 1).length;
+      if (topT < 64 || topP !== 0 || startP < 64) bad.push(`mode ${mode}: columns touching y=25 Toggle ${topT} / Punch-In ${topP}, starting at y=26 with Punch-In ${startP}`);
+    }
+    globalThis.__view = "";
+    const rn = await lastFrame({ patch_mode: 1, loop_state: 0, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
+    const normal = rn.P.some(p => p[2] === "M: Manual") && rn.P.filter(p => /^[1-4]:/.test(p[2])).length === 4;
+    if (!normal) bad.push("Normal: rows / M: Manual missing");
+    console.log((bad.length ? "FAIL " : "ok   ") + "view_modes: Waveform / Oscilloscope / Spectrum draw all 128 columns inside y=25..63 with no text below Behaviour (no rows, Looper gauge, M: Manual or !Not saved!); with Punch-In the top row y=25 is left empty; Normal is unchanged" + (bad.length ? " " + bad.join("; ") : ""));
+    if (bad.length) failures++;
   }
 }
 /* v1.9.44: 「N:…」の行はコロンの位置が揃う (Patch Mode の行・Knob Assign の行)。"1" だけ字幅が細いので 1 行目は +2 */

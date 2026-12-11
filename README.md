@@ -120,6 +120,7 @@ freakytweaker/
 │   ├── subfx_midipc.c       … Program Change (MIDI Tool)
 │   ├── pvoc.c/.h            … 位相ボコーダ (Shimmer / PitchShifter)
 │   ├── blur.c/.h            … 短い窓の位相スミア (Lo-Fi Codec の Blur、v1.10.0)
+│   ├── view.c/.h            … Patch Mode の表示用データ (View > Mode: Waveform / Oscilloscope / Spectrum、v1.11.0)
 │   ├── octaver.c/.h         … サブバンド分割 + 位相倍化 / 半減 (PitchShifter の Tight A、±1 オクターブ専用)
 │   ├── fdn.c/.h             … 8次 FDN リバーブ (Shimmer)
 │   ├── focus.c/.h           … FX Focus (行ごとの帯域分割、LR4)
@@ -293,6 +294,8 @@ K6 Automation Slew。「Punch-In Qntz」は「Punch-In Quantize」に。下の�
 | K1 | **Seq Mode** | Standard / Direct Jump | Standard | パターン切替のタイミング。Standard は**今のパターンが 1 周してから**、Direct Jump は**走行位置を保ったまま即時**。**Shift+STEP と Undo+STEP (1 周再生) の両方に効く** (v1.4.3) |
 | K2 | **Line In** (v1.9.31) | On / Off | On (v1.11.0〜。それまでは Off) | 外部入力 (入力メールボックス) をモジュールで取り込んで原音に足すか。**Move の Sampling 画面でモニターを On にしているときは Off にする** (同じ音が二重に入る)。On でもケーブル未検出の間は足さない (下記「外部入力 (Line In)」) |
 | — | **Line-In Gate** (v1.11.0、Audio。当初の名称は Noise Gate) | 下のページへ | Threshold Off | **Line In の音だけ**にかけるノイズゲート (Move 内部の音にはかけない)。Audio の一覧で押し込むと 1 階層下のページに入る: Threshold (Off、-60.0〜0.0dB、0.1dB 刻み。既定 Off = ゲートを通さない) / Attack (0.1〜100ms、既定 0.2ms) / Hold (0〜500ms、既定 100ms) / Release (1〜1000ms、既定 16ms)。処理は非表示の FX「NoiseGate」(`subfx_mod.c`) をそのまま使う。settings.txt の `ng_thresh` (0 = Off、1〜601) / `ng_attack` / `ng_hold` / `ng_release` (0〜200 段)。status の `sys` の 5 つ目が 1 のときこのページ (題は Line-In Gate) |
+| — | **View > Mode** (v1.11.0) | Normal / Waveform / Oscilloscope / Spectrum | Normal | Patch Mode (と Session を押している間) の画面で、Behaviour の行より下 (y=25〜63、128x39 ドット) に何を出すか。Normal 以外では行の FX 名・Looper の Mix ゲージ・`M: Manual`・`!Not saved!` を出さない (ユーザー指定)。Behaviour が白黒反転 (Punch-In / Punch-In Rec) のときは、反転の箱と絵の間を 1 ドット空けるため一番上の行 (y=25) を描かない (倍率は変えない。ユーザー指定)。表示するのは FX を通った後の出力 (クリップ後、L+R の平均)。**Waveform**: 横 128 列 = 1 小節 (BPM 連動)、列ごとに最大 / 最小、右端が今。**Oscilloscope**: 直近 2048 サンプル (46ms) を 128 点、立ち上がりのゼロクロスで揃える。**Waveform と Oscilloscope の縦は固定 2 倍** (`VIEW_GAIN`。-6dBFS で上下いっぱい。自動倍率も試したが、縦幅が動くのが気になるとのことで固定にした。ユーザー指定 2026-12-11)。**Spectrum**: 4096 点 FFT (Hann)、20Hz〜20kHz を対数で 128 本、-60〜0dBFS を 39 ドット、バーは 20 ドット / 秒で落ち、ピークは 2 秒ホールド。実装は `dsp/view.c`。音声スレッドはリングと列の更新だけで、FFT は `get_param("view")` (ui.js が status と同じ間隔 = 20ms ごとに読む。v1.11.0 で 80 → 20ms) の中で行う。データは 1 文字 = 1 値 (`'0'` + 値)、先頭が種類 (W / O / S)。status の `view` は Normal のとき出さない。settings.txt の `view_mode` (0〜3)。カテゴリの並びは File / Audio / View / MIDI / Sequencer |
+| — | **View > Refresh Rate** (v1.11.0) | 25fps / 50fps | 50fps | 画面側 (ui.js) が status と View のデータを読んで描き直す間隔。50fps = 20ms、25fps = 40ms (v1.10.0 までは 80ms 固定)。settings.txt の `refresh_ms` (20 / 40)。25fps のときだけ status に `poll: 40` を出し、ui.js の `poll()` がその間隔で読む |
 | K3 | **MIDI Clock Out** (v1.9.27) | On / Off | On | MIDI クロック (と Start / Stop) を送出するか。**On でも、Move 本体が MIDI クロックを送出している間は送らない** (下記) |
 | K4 | **MIDI Clock Delay** (v1.9.23) | -100〜+100ms (1 ノッチ 1ms、速く回すと最大 4ms) | +0ms | 送出する MIDI クロックの位相をずらす。+ で遅く、- で早く (下記) |
 | K5 | **Punch-In Quantize** | Off / 1/16 / 1/8 / 1/4 / 1/2 / 1bar | Off | 走行中の手動パンチインをその刻みにクォンタイズする |
