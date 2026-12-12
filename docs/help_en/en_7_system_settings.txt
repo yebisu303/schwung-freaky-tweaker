@@ -103,22 +103,30 @@ Line-In Gate:
 
 ■ View
 Mode:
-  What the Patch Mode screen
-  shows below the Behaviour
-  line (default Normal).
-  Normal: the 4 FX rows
-  Waveform: scrolling
-    waveform (1 bar wide)
-  Oscilloscope: the last
-    46ms
+  What Patch Mode shows
+  below the Behaviour line
+  (default FX Name), from
+  the audio after the FX.
+  FX Name: the 4 FX rows
+  Loudness: LUFS. Left =
+    last 3s, right =
+    since you switched
+  Oscilloscope: last 46ms
   Spectrum: 20Hz-20kHz
-    (-60 to 0dB)
-  All show the audio after
-  the FX.
+  Waveform: 1 bar, scrolling
+  While the patch is on the
+  Oscilloscope is inverted;
+  the Waveform inverts the
+  part recorded while on.
 Refresh Rate:
-  How often the screen is
-  redrawn (50fps / 25fps,
-  default 50fps).
+  Screen redraws (50 /
+  25fps, default 50fps).
+Level Offset:
+  Added to the Loudness
+  readings (+-24dB,
+  default 0dB). It also
+  scales the Waveform and
+  Oscilloscope height.
 
 ■ MIDI
 MIDI Clock Out:

@@ -350,7 +350,7 @@ for (const [name, over] of Object.entries(scenarios)) {
     { title: "File", cat: 0, lv: 1, names: ["Patch Bank Load", "Patch Bank Save", "Patch Bank Rename", "Patch Bank Delete"], vals: ["", "", "", ""] },
     { title: "Audio", cat: 1, lv: 1, names: ["Line In", "Line-In Gate"], vals: ["On", "Off"] },
     { title: "Line-In Gate", cat: 1, lv: 1, sub: 1, names: ["Threshold", "Attack", "Hold", "Release"], vals: ["-60.0dB", "100.0ms", "500ms", "1000ms"] },   /* Audio > Noise Gate (v1.11.0) */
-    { title: "View", cat: 2, lv: 1, names: ["Mode", "Refresh Rate"], vals: ["Oscilloscope", "50fps"] },   /* v1.11.0 */
+    { title: "View", cat: 2, lv: 1, names: ["Mode", "Refresh Rate", "Level Offset"], vals: ["Oscilloscope", "50fps", "+24dB"] },   /* v1.11.0 */
     { title: "MIDI", cat: 3, lv: 1, names: ["MIDI Clock Out", "MIDI Clock Delay"], vals: ["On", "+100ms"] },
     { title: "Sequencer", cat: 4, lv: 1, names: ["Seq Mode", "Punch-In Quantize", "Automation Slew"], vals: ["DirectJump", "1/16", "400%"] },
   ];
@@ -540,7 +540,7 @@ for (const [name, over] of Object.entries(scenarios)) {
     const bad = [];
     for (const mode of [1, 2, 3]) {
       globalThis.__view = data[mode];
-      const r = await lastFrame({ patch_mode: 1, view: mode, loop_state: 2, loop_mix: 0.5, loop_bars: 4, bank_ro: 1, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
+      const r = await lastFrame({ patch_mode: 1, view: mode, patch_active: 0, loop_state: 2, loop_mix: 0.5, loop_bars: 4, bank_ro: 1, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
       const low = r.P.filter(p => p[1] >= 25).map(p => p[2]);
       const beh = r.P.some(p => p[2] === "Behaviour: ");
       const fs = r.F.filter(f => f[1] >= 25);
@@ -551,17 +551,149 @@ for (const [name, over] of Object.entries(scenarios)) {
     /* Behaviour が白黒反転 (Punch-In) のとき: 反転の箱 (y=16〜24) と波形の間を 1 ドット空ける = y=25 の行には描かない (ユーザー指定) */
     for (const mode of [1, 2, 3]) {
       globalThis.__view = mode === 1 ? "W" + idx.map(() => ch(0) + ch(38)).join("") : mode === 2 ? "O" + idx.map(i => ch(i % 2 ? 0 : 38)).join("") : "S" + idx.map(() => ch(39)).join("") + idx.map(() => ch(39)).join("");
-      const rt = await lastFrame({ patch_mode: 1, view: mode, behaviour: 0, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
-      const rp = await lastFrame({ patch_mode: 1, view: mode, behaviour: 1, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
+      const rt = await lastFrame({ patch_mode: 1, view: mode, patch_active: 0, behaviour: 0, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
+      const rp = await lastFrame({ patch_mode: 1, view: mode, patch_active: 0, behaviour: 1, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
       const topT = rt.F.filter(f => f[1] === 25 && f[2] === 1).length, topP = rp.F.filter(f => f[1] <= 25 && f[1] + f[3] > 25 && f[2] === 1).length;
       const startP = rp.F.filter(f => f[1] === 26 && f[2] === 1).length;
       if (topT < 64 || topP !== 0 || startP < 64) bad.push(`mode ${mode}: columns touching y=25 Toggle ${topT} / Punch-In ${topP}, starting at y=26 with Punch-In ${startP}`);
+    }
+    /* 白黒反転 (絵は黒、絵から 3 ドットの縁だけ白。ユーザー指定)。
+     *   Oscilloscope: パッチが ON (patch_active) の間、全体を反転
+     *   Waveform    : 列ごとの印が 1 の区間 (押してから離すまで) だけを反転。patch_active では変わらない
+     * 平らな線 (y=19) なら、反転した列は線の行が黒のまま、その上下 3 行ずつ (16〜18 / 20〜22) だけが白 */
+    {
+      const rowsAt = (F, x) => { const set = new Set(); for (const f of F) if (f[0] === x && f[1] >= 25 && f[2] === 1) for (let y = f[1]; y < f[1] + f[3]; y++) set.add(y - 25); return [...set].sort((a, b) => a - b).join(","); };
+      const S0 = { patch_mode: 1, behaviour: 0, sys_menu: 0, loop_set: 0, ka: -1, touch: null };
+      const RIM = "16,17,18,20,21,22";
+      /* Oscilloscope */
+      globalThis.__view = "O" + idx.map(() => ch(19)).join("");
+      const o0 = await lastFrame(Object.assign({ view: 2, patch_active: 0 }, S0)), o1 = await lastFrame(Object.assign({ view: 2, patch_active: 1 }, S0));
+      if (rowsAt(o0.F, 5) !== "19" || rowsAt(o1.F, 5) !== RIM || rowsAt(o1.F, 127) !== RIM) bad.push(`scope pad on: off [${rowsAt(o0.F, 5)}] on [${rowsAt(o1.F, 5)}]`);
+      /* Waveform: x=40..79 だけ印あり。印の無い列はふつうの白い線、印のある列だけ縁。patch_active を変えても同じ */
+      const flat = idx.map(() => ch(19) + ch(19)).join("");
+      globalThis.__view = "W" + flat + idx.map(i => (i >= 40 && i < 80) ? "1" : "0").join("");
+      const w0 = await lastFrame(Object.assign({ view: 1, patch_active: 0 }, S0)), w1 = await lastFrame(Object.assign({ view: 1, patch_active: 1 }, S0));
+      for (const [nm, r] of [["patch off", w0], ["patch on", w1]]) {
+        /* 境目は徐々に: 入り際 (x=40,41,42) は縁 1 → 2 → 3、終わり際は OFF の後の 3 列 (x=80,81,82) が 3 → 2 → 1、x=83 からふつう */
+        const R1 = "18,20", R2 = "17,18,20,21";
+        const xs = [10, 39, 40, 41, 42, 60, 79, 80, 81, 82, 83, 120];
+        const got = xs.map(x => rowsAt(r.F, x)).join(" | ");
+        if (got !== ["19", "19", R1, R2, RIM, RIM, RIM, RIM, R2, R1, "19", "19"].join(" | ")) bad.push(`waveform flags (${nm}): rows at x=${xs.join(",")} = ${got}`);
+      }
+      /* 印が無ければ、パッチが ON でもふつうに描く */
+      globalThis.__view = "W" + flat + idx.map(() => "0").join("");
+      const wn = await lastFrame(Object.assign({ view: 1, patch_active: 1 }, S0));
+      if (rowsAt(wn.F, 60) !== "19") bad.push(`waveform without flags but patch on: rows [${rowsAt(wn.F, 60)}]`);
+      /* 縁の形: 印のある区間の中で 1 列だけ飛び出した絵 (x=64 が 5〜33)。3 列先まで届き、離れるほど低い (3 / 3 / 2 / 1 ドット) */
+      globalThis.__view = "W" + idx.map(i => i === 64 ? ch(5) + ch(33) : ch(19) + ch(19)).join("") + idx.map(() => "1").join("");
+      const sp = await lastFrame(Object.assign({ view: 1, patch_active: 0 }, S0));
+      const topAt = (x) => Math.min(...sp.F.filter(f => f[0] === x && f[1] >= 25 && f[2] === 1).map(f => f[1] - 25));
+      const got = [64, 65, 66, 67, 68].map(topAt).join(",");
+      if (got !== "2,2,3,4,16") bad.push(`halo shape: top row at x=64..68 is ${got}, want 2,2,3,4,16`);
+      /* 印のある列が 1 列だけ (x=64、平らな線) のとき */
+      globalThis.__view = "W" + flat + idx.map(i => i === 64 ? "1" : "0").join("");
+      const ed = await lastFrame(Object.assign({ view: 1, patch_active: 0 }, S0));
+      /* 印が x=64 の 1 列だけ: その列は入り際の縁 1、手前 (x=63) はふつう、OFF の後の x=65,66,67 は 3 → 2 → 1 の縁、x=68 からふつう */
+      const e = [63, 64, 65, 66, 67, 68].map(x => rowsAt(ed.F, x)).join(" | ");
+      if (e !== ["19", "18,20", "16,17,18,20,21,22", "17,18,20,21", "18,20", "19"].join(" | ")) bad.push(`single flagged column: rows at x=63..68 = ${e}`);
+      /* 画面の左端で始まっている区間 (始まりは画面の外): 入り際の扱いをせず、最初から縁 3 */
+      globalThis.__view = "W" + flat + idx.map(i => i < 20 ? "1" : "0").join("");
+      const le = await lastFrame(Object.assign({ view: 1, patch_active: 0 }, S0));
+      if (rowsAt(le.F, 0) !== RIM || rowsAt(le.F, 1) !== RIM) bad.push(`run cut by the left edge: rows at x=0 [${rowsAt(le.F, 0)}]`);
+      /* Punch-In (Behaviour が反転): 縁も y=25 の行には描かない */
+      const at25 = (F) => F.filter(f => f[1] === 25 && f[2] === 1).length;
+      globalThis.__view = "W" + idx.map(() => ch(2) + ch(30)).join("") + idx.map(() => "1").join("");
+      const wp = await lastFrame(Object.assign({}, S0, { view: 1, behaviour: 1 })), wt = await lastFrame(Object.assign({ view: 1 }, S0));
+      globalThis.__view = "O" + idx.map(() => ch(2)).join("");
+      const op = await lastFrame(Object.assign({}, S0, { view: 2, patch_active: 1, behaviour: 1 })), ot = await lastFrame(Object.assign({ view: 2, patch_active: 1 }, S0));
+      if (at25(wp.F) !== 0 || at25(wt.F) !== 128 || at25(op.F) !== 0 || at25(ot.F) !== 128) bad.push(`inverted + Punch-In: columns starting at y=25 W ${at25(wp.F)}/${at25(wt.F)} O ${at25(op.F)}/${at25(ot.F)} (want 0/128)`);
+    }
+    {
+      globalThis.__view = "S" + idx.map(() => ch(10)).join("") + idx.map(() => ch(20)).join("");
+      const a0 = await lastFrame({ patch_mode: 1, view: 3, patch_active: 0, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
+      const a1 = await lastFrame({ patch_mode: 1, view: 3, patch_active: 1, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
+      const key = (F) => F.filter(f => f[1] >= 25 && f[2] === 1).map(f => f.join("/")).sort().join(" ");
+      if (key(a0.F) !== key(a1.F)) bad.push("Spectrum changes with the pad on");
+    }
+    /* Loudness のレイアウト (v1.12.2〜3): エリア全体を 1 ドットの白枠 (0,26)-(127,63) で囲み、その中に名前 (y=28)、大きい数字 (y=37〜50)、
+     * 枠なしのメーター (x=3〜125 が -36〜0 LUFS。v1.12.4)。バーは y=55〜60 で、Integrated までが白塗り、それより上 (Short-term まで) は白黒交互の網掛け。
+     * Integrated の位置に y=54〜61 の縦線、その左右 1 ドットは黒。仕切りの点線は x=64。パッドが ON でも Punch-In でも同じ */
+    {
+      const S0 = { patch_mode: 1, view: 4, sys_menu: 0, loop_set: 0, ka: -1, touch: null };
+      const sig = (r) => JSON.stringify([r.P.filter(p => p[1] >= 25), r.F.filter(f => f[1] >= 25), r.R.filter(q => q[1] >= 25)]);
+      /* 描いた順に白 / 黒を重ねた結果 (y=54〜61 の 8 行)。黒の fill_rect も数えるため、この間だけ fill_rect を差し替える */
+      const meterOf = async (over) => {
+        const orig = globalThis.fill_rect; let ops = [];
+        globalThis.fill_rect = (x, y, w, h, v) => { ops.push([x, y, w, h, v ? 1 : 0]); orig(x, y, w, h, v); };
+        globalThis.clear_screen = ((c) => () => { ops = []; c(); })(globalThis.__origClear || (globalThis.__origClear = globalThis.clear_screen));
+        const r = await lastFrame(over);
+        globalThis.fill_rect = orig; globalThis.clear_screen = globalThis.__origClear;
+        const g = Array.from({ length: 8 }, () => new Array(128).fill(0));
+        for (const [x, y, w, h, v] of ops) for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) if (yy >= 54 && yy <= 61 && xx >= 0 && xx < 128) g[yy - 54][xx] = v;
+        return { r, g };
+      };
+      const P = (v) => Math.round(123 * Math.max(0, Math.min(1, (36 + v) / 36)));
+      const check = (g, st, ig) => {
+        const xs = st === null ? 3 : 3 + P(st), xi = ig === null ? -9 : Math.max(4, Math.min(124, 3 + P(ig)));
+        for (let y = 0; y < 8; y++) for (let x = 1; x < 127; x++) {
+          let want;
+          if (x === xi) want = 1;                                       /* Integrated の縦線 (8 行) */
+          else if (x === xi - 1 || x === xi + 1) want = 0;              /* その左右は黒 */
+          else if (y === 0 || y === 7) want = 0;                        /* バーは 6 行 (y=55〜60) */
+          else if (x >= 3 && x < Math.min(xs, xi < 0 ? xs : xi)) want = 1;
+          else if (x >= 3 && x < xs) want = ((x + y + 54) & 1) ? 0 : 1; /* 網掛け: (x + 画面の y) が偶数のドットが白 */
+          else want = 0;
+          if (g[y][x] !== want) return `(${x},${y + 54}) is ${g[y][x]}, want ${want}`;
+        }
+        return "";
+      };
+      globalThis.__view = "L-94,-126";
+      const A = await meterOf(Object.assign({ patch_active: 0, behaviour: 0 }, S0)), a = A.r;
+      const b2 = await lastFrame(Object.assign({ patch_active: 1, behaviour: 1 }, S0));
+      const labs = a.P.filter(p => p[1] >= 25).map(p => p[2] + "@" + p[1]).join(",");
+      const big = a.F.filter(f => f[1] >= 37 && f[1] + f[3] <= 51);
+      const bigL = big.filter(f => f[0] + f[2] <= 63), bigR = big.filter(f => f[0] >= 65);
+      const frame = a.R.filter(q => q[1] >= 25); const frameOk = frame.length === 1 && frame[0][0] === 0 && frame[0][1] === 26 && frame[0][2] === 128 && frame[0][3] === 38;
+      const div = a.F.filter(f => f[0] === 64 && f[2] === 1 && f[3] === 1 && f[1] >= 28 && f[1] < 52).length;
+      const e1 = check(A.g, -9.4, -12.6);
+      const out = a.F.filter(f => f[1] >= 25).some(f => f[0] < 1 || f[0] + f[2] > 127 || f[1] < 27 || f[1] + f[3] > 63);
+      if (labs !== "Short-term@28,Integrated@28" || !bigL.length || !bigR.length || !frameOk || div !== 12 || e1 || out || a.O.length)
+        bad.push(`loudness: labels [${labs}], big digits ${bigL.length}/${bigR.length}, frame ${frameOk}, divider dots at x=64 ${div}, meter ${e1 || "ok"}, touching the frame ${out}`);
+      if (sig(a) !== sig(b2)) bad.push("loudness: the screen changes with the pad on / Punch-In");
+      /* Short-term が Integrated より小さい: 白いバーは Short-term まで、Integrated の縦線はその右に単独で立つ */
+      globalThis.__view = "L-200,-126";
+      const e2 = check((await meterOf(Object.assign({ patch_active: 0, behaviour: 0 }, S0))).g, -20, -12.6);
+      if (e2) bad.push("loudness (Short-term below Integrated): " + e2);
+      /* -36 LUFS より小さい Short-term: バーは空。Integrated が -36 より小さいとき、縦線は左端 (x=4。x=3 が黒い縁、x=2 は空き) */
+      globalThis.__view = "L-450,-400";
+      const G4 = (await meterOf(Object.assign({ patch_active: 0, behaviour: 0 }, S0))).g;
+      const e4 = check(G4, -45, -40);
+      if (e4 || G4.some(r => r[1] || r[2])) bad.push("loudness (below the meter range): " + (e4 || "something at x=1/2"));
+      /* 値が無い: メーターは空 */
+      globalThis.__view = "L-9999,-9999";
+      const e3 = check((await meterOf(Object.assign({ patch_active: 0, behaviour: 0 }, S0))).g, null, null);
+      if (e3) bad.push("loudness (no values): " + e3);
+    }
+    /* Loudness のデータは 80ms ごとにしか読まない (ほかの Mode は tick ごと = Refresh Rate)。10ms おきに tick を 30 回 */
+    {
+      const count = async (mode, data) => {
+        globalThis.__view = data; variant = Object.assign({}, STATUS, { patch_mode: 1, view: mode, sys_menu: 0, loop_set: 0, ka: -1, touch: null, poll: 0 });
+        for (let i = 0; i < 4; i++) { globalThis.tick(); await new Promise(r => setTimeout(r, 30)); }
+        const orig = globalThis.host_module_get_param; let n = 0;
+        globalThis.host_module_get_param = (k) => { if (k === "view") n++; return orig(k); };
+        const t0 = Date.now();
+        while (Date.now() - t0 < 600) { globalThis.tick(); await new Promise(r => setTimeout(r, 5)); }
+        globalThis.host_module_get_param = orig;
+        return n;
+      };
+      const nL = await count(4, "L-94,-126"), nW = await count(1, "W" + idx.map(() => ch(19) + ch(19)).join(""));
+      if (nL < 5 || nL > 9 || nW < 2 * nL) bad.push(`loudness poll: ${nL} reads in 600ms (want about 7), waveform ${nW}`);
     }
     globalThis.__view = "";
     const rn = await lastFrame({ patch_mode: 1, loop_state: 0, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
     const normal = rn.P.some(p => p[2] === "M: Manual") && rn.P.filter(p => /^[1-4]:/.test(p[2])).length === 4;
     if (!normal) bad.push("Normal: rows / M: Manual missing");
-    console.log((bad.length ? "FAIL " : "ok   ") + "view_modes: Waveform / Oscilloscope / Spectrum draw all 128 columns inside y=25..63 with no text below Behaviour (no rows, Looper gauge, M: Manual or !Not saved!); with Punch-In the top row y=25 is left empty; Normal is unchanged" + (bad.length ? " " + bad.join("; ") : ""));
+    console.log((bad.length ? "FAIL " : "ok   ") + "view_modes: Waveform / Oscilloscope / Spectrum draw all 128 columns inside y=25..63 with no text below Behaviour (no rows, Looper gauge, M: Manual or !Not saved!); with Punch-In the top row y=25 is left empty; inverted drawing has a 3-dot rim (Oscilloscope while the patch is on, Waveform only on the columns recorded while it was on); Loudness shows Short-term / Integrated with one meter at the bottom; FX Name is unchanged" + (bad.length ? " " + bad.join("; ") : ""));
     if (bad.length) failures++;
   }
 }

@@ -27,7 +27,7 @@ import {
 import { setLED, setButtonLED } from '/data/UserData/schwung/shared/input_filter.mjs';
 
 
-const FX_LIST_POLL_MS = 20;   /* status と View のデータを読む間隔。v1.11.0 で 80 → 20ms (ユーザーが実機で 80 / 40 / 20 を比べて決定、2026-12-11) */
+const FX_LIST_POLL_MS = 20;   /* status と View のデータを読む間隔。v1.12.0 で 80 → 20ms (ユーザーが実機で 80 / 40 / 20 を比べて決定、2026-12-11) */
 
 /* FX Amount のフルレンジ分割数。値を大きくするほど、端から端まで回すのに
  * 必要な回転量が増える(=解像度が上がる)。回転速度による加速は別途掛かる。
@@ -54,7 +54,7 @@ const LED_REFRESH_MS = 3000;
  * draw_image が使えない/画像が無い環境では自動的に飛ばす。 */
 const SPLASH_MS = 2000;
 /* module.json の version と揃えること (JS から module.json は読めないため) */
-const MODULE_VERSION = "1.11.0";
+const MODULE_VERSION = "1.12.4";
 const SPLASH_PATH = "/data/UserData/schwung/modules/overtake/freakytweaker/img/splash.png";
 let splashUntil = 0;
 let splashDead = false;
@@ -565,7 +565,7 @@ function poll() {
     pollView();
 }
 
-/* ---- View > Mode (v1.11.0) ----
+/* ---- View > Mode (v1.12.0) ----
  * Patch Mode の Behaviour の行より下 (y=25〜63、128x39 ドット) に、FX を通った後の音の
  * 波形 / オシロスコープ / スペクトラムを出す。データは DSP の get_param("view") を status と同じ間隔 (FX_LIST_POLL_MS) で読む。
  * 1 文字 = 1 値 ('0' + 値)、先頭 1 文字が種類 (W / O / S)。Normal のとき status に view は無い */
@@ -575,8 +575,17 @@ function viewShown() {
     return !!(status && (status.view | 0) && (status.patch_mode || status.shift) &&
               !status.help && !status.sys_menu && !status.loop_set && !(status.ka >= 0));
 }
+/* Loudness だけは 80ms ごと (1 秒に約 12 回) に読む: 数字が 20ms ごとに変わると読めないため (ユーザー指定 2026-12-12)。
+ * ほかの Mode と画面のほかの部分は Refresh Rate のまま */
+const LOUD_POLL_MS = 80;
+let loudLastPoll = 0;
 function pollView() {
     if (!viewShown()) { viewRaw = ""; return; }
+    if ((status.view | 0) === 4 && viewRaw.charAt(0) === "L") {
+        const now = Date.now();
+        if (now - loudLastPoll < LOUD_POLL_MS) return;
+        loudLastPoll = now;
+    }
     try {
         const v = String(host_module_get_param("view") || "");
         if (v !== viewRaw) { viewRaw = v; needsRedraw = true; }
@@ -584,22 +593,170 @@ function pollView() {
 }
 /* clipTop: Behaviour が白黒反転 (Punch-In / Punch-In Rec) のとき、反転の箱 (y=16〜24) と波形の間を 1 ドット空ける。
  * 倍率は変えず、一番上の行 (y=25) だけ描かない (ユーザー指定 2026-12-11) */
+/* 白黒反転の描き方 (ユーザー指定 2026-12-12): 白は表示領域いっぱいではなく「絵 + 3 ドット」だけにする。
+ * 絵そのもの (列ごとの top〜bot) は黒のまま残し、そこから 3 ドット以内 (dx² + dy² <= 10: 横に 0 / 1 / 2 / 3 列離れた所は
+ * 縦に 3 / 3 / 2 / 1 ドット) を白く塗る。隣り合う列の絵は必ずつながっているので、各列の白は「上の縁」と「下の縁」の 2 本で済む。
+ *   Oscilloscope: パッチが ON の間、全体を反転 (flags = null)
+ *   Waveform    : 押してから離すまでの区間 (flags[x] が 1 の列) だけを反転。それ以外の列はふつうに白で描く。
+ *                 縁は反転する列どうしの間でだけ広げる (ふつうの列の絵には掛けない) */
+/* 縁の太さ r (1〜3) ごとの形: 横に dx 列離れた絵に対して、縦に何ドットまで白くするか (dx² + dy² <= r² + 1)。-1 = 届かない */
+const VIEW_HALO = [null, [1, 1, -1, -1], [2, 2, 1, -1], [3, 3, 2, 1]];
+const viewRad = new Array(VIEW_W).fill(0);
+/* Waveform の区間反転の、境目の縁の太さ (ユーザー指定 2026-12-12): いきなり 3 ドットにしない。
+ *   入り際 … 印の付いた区間の最初の列から 1 → 2 → 3
+ *   終わり際 … パッチが OFF になった後の 3 列を 3 → 2 → 1 の縁で描き、その次の列からふつうの描き方に戻る
+ * 画面の左端で始まっている区間は、始まりが画面の外に流れた後なので入り際の扱いをしない */
+function viewRimRadii(flags) {
+    let run = -1;                                  /* 今の区間の中で何列目か (-1 = 区間の外) */
+    for (let x = 0; x < VIEW_W; x++) {
+        if (flags[x]) {
+            if (run < 0) run = (x === 0) ? 2 : 0;
+            viewRad[x] = run >= 2 ? 3 : run + 1;
+            run++;
+        } else { viewRad[x] = 0; run = -1; }
+    }
+    for (let x = 1; x < VIEW_W; x++) {
+        if (flags[x] || !flags[x - 1]) continue;   /* x = 区間が終わった直後の列 */
+        for (let k = 0; k < 3 && x + k < VIEW_W && !flags[x + k]; k++) viewRad[x + k] = 3 - k;
+    }
+}
+function drawViewInverted(tops, bots, clipTop, flags) {
+    const yMin = clipTop ? 1 : 0, yMax = VIEW_H - 1;
+    if (flags) viewRimRadii(flags);
+    for (let x = 0; x < VIEW_W; x++) {
+        const rad = flags ? viewRad[x] : 3;
+        if (rad === 0) {                           /* ふつうの列 */
+            let t = tops[x] < yMin ? yMin : tops[x];
+            if (bots[x] >= t) fill_rect(x, VIEW_TOP + t, 1, bots[x] - t + 1, 1);
+            continue;
+        }
+        const halo = VIEW_HALO[rad];
+        let lo = 99, hi = -1;
+        for (let dx = -3; dx <= 3; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= VIEW_W || (flags && viewRad[xx] === 0)) continue;
+            const r = halo[dx < 0 ? -dx : dx];
+            if (r < 0) continue;
+            if (tops[xx] - r < lo) lo = tops[xx] - r;
+            if (bots[xx] + r > hi) hi = bots[xx] + r;
+        }
+        if (lo < yMin) lo = yMin;
+        if (hi > yMax) hi = yMax;
+        if (tops[x] > lo) fill_rect(x, VIEW_TOP + lo, 1, tops[x] - lo, 1);          /* 上の縁 */
+        if (hi > bots[x]) fill_rect(x, VIEW_TOP + bots[x] + 1, 1, hi - bots[x], 1); /* 下の縁 */
+    }
+}
+/* ---- Loudness (View > Mode、v1.12.0) ----
+ * 左に Short-term (直近 3 秒。v1.12.0 は 300ms)、右に Integrated (Mode を Loudness にしてからの累計) を LUFS で大きく出し、
+ * 最下部にメーターを 1 本 (-36〜0 LUFS。長さ = Short-term。Integrated までは白塗り、それより上は網掛け、Integrated の位置に縦線)。
+ * 大きい数字は、5x7 の字形を縦横 2 倍にして fill_rect で描く (Schwung の print は 1 サイズしか無い) */
+const BIG_GLYPH = {
+    "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
+    "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+    "2": ["01110", "10001", "00001", "00010", "00100", "01000", "11111"],
+    "3": ["11111", "00010", "00100", "00010", "00001", "10001", "01110"],
+    "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
+    "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
+    "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
+    "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
+    "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
+    "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
+    "-": ["0000", "0000", "0000", "1111", "0000", "0000", "0000"],
+    "+": ["00000", "00100", "00100", "11111", "00100", "00100", "00000"],
+    ".": ["0", "0", "0", "0", "0", "0", "1"],
+    "i": ["1", "0", "1", "1", "1", "1", "1"],
+    "n": ["0000", "0000", "1110", "1001", "1001", "1001", "1001"],
+    "f": ["011", "100", "111", "100", "100", "100", "100"],
+};
+function bigTextWidth(t) {
+    let w = 0;
+    for (const c of t) { const g = BIG_GLYPH[c]; if (g) w += (g[0].length + 1) * 2; }
+    return w > 0 ? w - 2 : 0;
+}
+function bigText(x, y, t) {
+    for (const c of t) {
+        const g = BIG_GLYPH[c];
+        if (!g) continue;
+        for (let r = 0; r < 7; r++) {
+            const row = g[r];
+            for (let i = 0; i < row.length; i++) {
+                if (row.charAt(i) !== "1") continue;
+                let j = i;
+                while (j + 1 < row.length && row.charAt(j + 1) === "1") j++;      /* 横につながった点は 1 回で塗る */
+                fill_rect(x + i * 2, y + r * 2, (j - i + 1) * 2, 2, 1);
+                i = j;
+            }
+        }
+        x += (g[0].length + 1) * 2;
+    }
+}
+const LOUD_NONE = -9999, LOUD_MIN = -60, LOUD_METER_MIN = -36;   /* LOUD_MIN = 数字を -inf にする境目、LOUD_METER_MIN = メーターの左端 (v1.12.4) */
+function loudText(v10, none) {
+    if (v10 <= LOUD_NONE) return none;
+    const a = Math.abs(v10);
+    return (v10 < 0 ? "-" : "") + Math.floor(a / 10) + "." + (a % 10);
+}
+function drawLoudness() {
+    const parts = viewRaw.slice(1).split(",");
+    const st = parseInt(parts[0], 10), ig = parseInt(parts[1], 10);
+    const tw = (t) => (typeof text_width === "function") ? text_width(t) - 1 : t.length * 6 - 1;
+    /* レイアウト (v1.12.2、ユーザー指定): エリア全体を 1 ドットの白枠で囲み、その中に名前・数字・メーターを置く。
+     * 枠は y=26〜63 (Behaviour の行が白黒反転のときに箱 (y=16〜24) と接しないよう、y=25 は常に空ける) */
+    draw_rect(0, 26, 128, 38, 1);
+    /* 左 = x 1〜63、右 = x 65〜126。仕切りの点線は x=64 */
+    const halves = [[1, 63, "Short-term", loudText(isNaN(st) ? LOUD_NONE : st, "-inf")], [65, 62, "Integrated", loudText(isNaN(ig) ? LOUD_NONE : ig, "---")]];
+    for (const [x0, w, label, val] of halves) {
+        print(x0 + ((w - tw(label)) >> 1), 28, label, 1);
+        bigText(x0 + ((w - bigTextWidth(val)) >> 1), 37, val);
+    }
+    for (let y = 28; y < 52; y += 2) fill_rect(64, y, 1, 1, 1);
+    /* メーター (枠なし): x=3〜125 の 123 ドットが -36〜0 LUFS (v1.12.4 で範囲を -60〜0 から狭め、左端を 1 ドット空けた。ユーザー指定)。バーは y=55〜60 (6 ドット。v1.12.3 で 8 → 6)、長さ = Short-term。
+     * Integrated までは白で塗り、Integrated より上の部分は白黒が交互の網掛け (Integrated が無い間は全部白)。
+     * Integrated の位置には y=54〜61 (8 ドット) の縦線を立て、その左右 1 ドットは黒で抜く (v1.12.3、ユーザー指定) */
+    const MX = 3, MW = 123, MY = 55, MH = 6, LY = 54, LH = 8;
+    const pos = (v10) => { const f = (v10 / 10 - LOUD_METER_MIN) / (0 - LOUD_METER_MIN); return Math.round(MW * Math.max(0, Math.min(1, f))); };
+    const bw = (isNaN(st) || st <= LOUD_NONE) ? 0 : pos(st);
+    const hasInt = !isNaN(ig) && ig > LOUD_NONE;
+    const solid = hasInt ? Math.min(bw, pos(ig)) : bw;
+    if (solid > 0) fill_rect(MX, MY, solid, MH, 1);
+    for (let x = MX + solid; x < MX + bw; x++)
+        for (let y = MY + ((x + MY) & 1); y < MY + MH; y += 2) fill_rect(x, y, 1, 1, 1);
+    if (hasInt) {
+        const lx = Math.max(MX + 1, Math.min(MX + MW - 2, MX + pos(ig)));   /* 黒い縁が枠 (x=0 / 127) の内側に収まる位置 */
+        fill_rect(lx - 1, LY, 3, LH, 0);
+        fill_rect(lx, LY, 1, LH, 1);
+    }
+}
+const viewTops = new Array(VIEW_W).fill(0), viewBots = new Array(VIEW_W).fill(0), viewFlags = new Array(VIEW_W).fill(0);
 function drawView(clipTop) {
     const v = viewRaw, k = v.charAt(0);
+    if (k === "L") { drawLoudness(); return; }      /* パッドが ON でも Punch-In でも同じ表示 (ユーザー指定) */
     const at = (i) => v.charCodeAt(i) - 48;
+    const inverted = !!(status && status.patch_active);
     const vline = (x, y, h) => {
         if (clipTop && y <= VIEW_TOP) { h -= (VIEW_TOP + 1 - y); y = VIEW_TOP + 1; }
         if (h > 0) fill_rect(x, y, 1, h, 1);
     };
     if (k === "W" && v.length >= 1 + 2 * VIEW_W) {
         /* 流れる波形: 列ごとに上端〜下端の縦線 */
+        /* 列ごとの印 (パッチが ON だった区間) が 1 つでもあれば、その列だけ反転して描く */
+        let any = false;
+        const hasFlags = v.length >= 1 + 3 * VIEW_W;
         for (let x = 0; x < VIEW_W; x++) {
-            const t = at(1 + 2 * x), b = at(2 + 2 * x);
-            vline(x, VIEW_TOP + t, b - t + 1);
+            viewTops[x] = at(1 + 2 * x); viewBots[x] = at(2 + 2 * x);
+            viewFlags[x] = hasFlags ? at(1 + 2 * VIEW_W + x) : 0;
+            if (viewFlags[x]) any = true;
         }
+        if (any) { drawViewInverted(viewTops, viewBots, clipTop, viewFlags); return; }
+        for (let x = 0; x < VIEW_W; x++) vline(x, VIEW_TOP + viewTops[x], viewBots[x] - viewTops[x] + 1);
     } else if (k === "O" && v.length >= 1 + VIEW_W) {
         /* オシロスコープ: 隣の点との間を縦線でつなぐ */
         let py = at(1);
+        if (inverted) {
+            for (let x = 0; x < VIEW_W; x++) { const y = at(1 + x); viewTops[x] = Math.min(py, y); viewBots[x] = Math.max(py, y); py = y; }
+            drawViewInverted(viewTops, viewBots, clipTop, null);
+            return;
+        }
         for (let x = 0; x < VIEW_W; x++) {
             const y = at(1 + x);
             const a = Math.min(py, y), b = Math.max(py, y);
@@ -1027,7 +1184,7 @@ const HELP_IMG = {
     common:  [ { file: "help_common_en.png",  h: 1984 }, { file: "help_common_ja.png",  h: 1840 } ],
     patch:   [ { file: "help_patch_en.png",   h: 1840 }, { file: "help_patch_ja.png",   h: 1828 } ],
     playing: [ { file: "help_playing_en.png", h: 1468 }, { file: "help_playing_ja.png", h: 1480 } ],
-    system:  [ { file: "help_system_en.png",  h: 1852 }, { file: "help_system_ja.png",  h: 1888 } ],   /* v1.10.0。v1.11.0 で Line-In Gate と View を追記 */
+    system:  [ { file: "help_system_en.png",  h: 1948 }, { file: "help_system_ja.png",  h: 1924 } ],   /* v1.10.0。v1.11.0 で Line-In Gate と View を追記 */
 };
 /* いまの表示言語 (status から。既定は日本語) */
 function helpLang() { return (status && status.help_lang === 0) ? 0 : 1; }
@@ -1131,12 +1288,17 @@ function drawSampleList() {
 
 /* 設定画面の値の x (右寄せ)。v1.9.43: 触れている行の枠 (x=127) に文字が重なっていたので 2 ドット左へ (ユーザー指定) */
 function settingValueX(v) { return rightX(v) - 2; }
+/* System Settings の値の x: 文字の実幅で右寄せ (右端 = x 125)。Schwung のフォントは字ごとに幅が違うので、
+ * 1 文字 6 ドットで数える settingValueX だと "Oscilloscope" のように細い字 (i / l) の多い値が左へずれた (ユーザー指摘 2026-12-12) */
+function sysValueX(v) {
+    return (typeof text_width === "function") ? 126 - (text_width(v) - 1) : settingValueX(v);
+}
 
 /* System Settings (Shift + Mute)。v1.10.0 Phase 2 で 2 階層 + ジョグ操作になった (SPEC §4)。
  * status.sys = [階層 (0 = 最上段 / 1 = 項目), カテゴリ, その階層のカーソル, 値を編集中か]、pnames / pvals = その階層の行。
  * 見出しは最上段が "System Settings"、その下はカテゴリ名。カーソルの行は Edit Mode と同じ枠 (draw_rect)、
  * 値の編集中は値だけを白黒反転 (文字 + 周囲 1 ドットを白で塗り、黒で描く。広い面積は塗らない: 液晶に線が出る) */
-const SYS_CATS = ["File", "Audio", "View", "MIDI", "Sequencer"];   /* v1.11.0: View を Audio の次に */
+const SYS_CATS = ["File", "Audio", "View", "MIDI", "Sequencer"];   /* v1.12.0: View を Audio の次に */
 function drawSystemMenu() {
     const sys = status.sys || [0, 0, 0, 0];
     const lv = sys[0] | 0, cat = sys[1] | 0, cur = sys[2] | 0, edit = sys[3] | 0;
@@ -1150,7 +1312,7 @@ function drawSystemMenu() {
         print(2, y, String(names[i]), 1);
         const v = String(vals[i] !== undefined ? vals[i] : "");
         if (v) {
-            const x = settingValueX(v);
+            const x = sysValueX(v);
             if (i === cur && edit) {
                 fill_rect(x - 1, y - 1, tw(v) - 1 + 2, 7 + 2, 1);
                 print(x, y, v, 0);
@@ -1493,7 +1655,7 @@ globalThis.tick = function () {
 
         /* テンポ LED (Step6 の下)。DSP が拍を判定し、status の beat_n (点灯回数) が
          * 増えた瞬間に点灯 → 次のティックで消灯する。
-         * UI のポーリングは 20ms (v1.11.0。それまでは 80ms) なので厳密な 10ms にはできないが、
+         * UI のポーリングは 20ms (v1.12.0。それまでは 80ms) なので厳密な 10ms にはできないが、
          * 「短く光る」感じは出る。 */
         try {
             const n = status.beat_n | 0;

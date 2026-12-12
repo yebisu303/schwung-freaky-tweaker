@@ -10,6 +10,7 @@
  */
 #include <stdio.h>
 #include <time.h>
+#include "view.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -9682,16 +9683,19 @@ int main(void) {
         /* System Settings: View は Audio の次、項目は Mode。右へ回すと Waveform → Oscilloscope → Spectrum で止まる */
         midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
         sys_top(); sys_jog(-8); sys_jog(2); sys_click();
-        VST(); int menu_ok = strstr(b, "\"pnames\":[\"Mode\",\"Refresh Rate\"]") && strstr(b, "\"pvals\":[\"Normal\",\"50fps\"]") && strstr(b, "\"sys\":[1,2,0,0,0]");
-        sys_click(); sys_jog(1); VST(); int m1 = strstr(b, "\"pvals\":[\"Waveform\",") && strstr(b, "\"view\":1,");
+        VST(); int menu_ok = strstr(b, "\"pnames\":[\"Mode\",\"Refresh Rate\",\"Level Offset\"]") && strstr(b, "\"pvals\":[\"FX Name\",\"50fps\",\"0dB\"]") && strstr(b, "\"sys\":[1,2,0,0,0]");
+        /* 画面での並びは A-Z 順 (保存する番号 view は変えない): FX Name / Loudness (4) / Oscilloscope (2) / Spectrum (3) / Waveform (1) */
+        sys_click(); sys_jog(1); VST(); int m0 = strstr(b, "\"pvals\":[\"Loudness\",") && strstr(b, "\"view\":4,");
         sys_jog(1); VST(); int m2 = strstr(b, "\"pvals\":[\"Oscilloscope\",") && strstr(b, "\"view\":2,");
         sys_jog(1); VST(); int m3 = strstr(b, "\"pvals\":[\"Spectrum\",") && strstr(b, "\"view\":3,");
-        sys_jog(1); VST(); int m3b = strstr(b, "\"pvals\":[\"Spectrum\",") != 0;
+        sys_jog(1); VST(); int m1 = strstr(b, "\"pvals\":[\"Waveform\",") && strstr(b, "\"view\":1,");
+        sys_jog(1); VST(); int m3b = strstr(b, "\"pvals\":[\"Waveform\",") != 0;    /* 端で止まる */
+        sys_jog(-1);                                                                    /* Spectrum に戻して確定 */
         sys_click();
         char all[400] = ""; FILE *rf = fopen("./v1111vw/settings.txt", "r"); size_t nr = rf ? fread(all, 1, 399, rf) : 0; all[nr] = 0; if (rf) fclose(rf);
         int saved3 = strstr(all, "view_mode 3\n") != 0;
         /* Delete + ジョグ押し込みで Normal へ */
-        midi3(0xB0, 119, 127, 0); sys_click(); midi3(0xB0, 119, 0, 0); VST(); int reset_ok = strstr(b, "\"pvals\":[\"Normal\",") && !strstr(b, "\"view\":");
+        midi3(0xB0, 119, 127, 0); sys_click(); midi3(0xB0, 119, 0, 0); VST(); int reset_ok = strstr(b, "\"pvals\":[\"FX Name\",") && !strstr(b, "\"view\":");
         sys_click(); sys_jog(3); sys_click();            /* Spectrum に戻す */
         midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);  /* 閉じる */
 
@@ -9728,7 +9732,7 @@ int main(void) {
 
         /* --- Waveform: 'W' + 128 列 x (上端, 下端)。右端が今。1 小節 = 128 列 --- */
         midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
-        sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_click(); sys_jog(-8); sys_jog(1); sys_click();
+        sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_click(); sys_jog(8); sys_click();   /* Waveform (並びの最後) */
         midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
         VST(); double bpm = 120; { const char *q = strstr(b, "\"bpm\":"); if (q) bpm = atof(q + 6); }
         int bar_blocks = (int)lrint(4 * 60.0 / bpm * 44100 / 128);     /* 1 小節のブロック数 */
@@ -9741,25 +9745,43 @@ int main(void) {
             if (t <= 1 && bo >= 37) { loud++; if (x < 90) loud_right = 0; } else if (t == 19 && bo == 19) quiet++;
         }
         printf("      view/waveform (%.1f BPM): after 1 bar of silence + 1 beat of a 0 dBFS sine: %d full-height columns (all at the right %d), %d silent columns\n", bpm, loud, loud_right, quiet);
-        CHECK(w_kind == 'W' && w_len == 257, "view: Waveform returns 'W' + 128 columns of (top, bottom)");
+        int flags0 = 1; for (int x = 0; x < 128; x++) if (vw[257 + x] != '0') flags0 = 0;
+        CHECK(w_kind == 'W' && w_len == 385 && flags0, "view: Waveform returns 'W' + 128 columns of (top, bottom) + 128 flags (all 0 while the patch is off)");
+        /* 列の印 (view.c を直接): 3/4 小節は OFF、最後の 1/4 小節だけ ON → 右の 32 列だけ '1'。離した後に進んだ列は '0' */
+        {
+            static fxm_view_t tv; static char tb[600]; float zl[128] = { 0 };
+            view_init(&tv, 44100);
+            int blocks_bar = (int)lrint(4 * 60.0 / 120.0 * 44100 / 128);
+            for (int i = 0; i < blocks_bar * 3 / 4; i++) view_feed(&tv, zl, zl, 128, 120.f, 0);
+            for (int i = 0; i < blocks_bar / 4; i++) view_feed(&tv, zl, zl, 128, 120.f, 1);
+            view_format(&tv, VIEW_WAVEFORM, 0, tb, sizeof tb);
+            int on_n = 0, first_on = -1; for (int x = 0; x < 128; x++) if (tb[257 + x] == '1') { on_n++; if (first_on < 0) first_on = x; }
+            for (int i = 0; i < blocks_bar / 8; i++) view_feed(&tv, zl, zl, 128, 120.f, 0);
+            view_format(&tv, VIEW_WAVEFORM, 0, tb, sizeof tb);
+            int on_n2 = 0, first2 = -1, last2 = -1; for (int x = 0; x < 128; x++) if (tb[257 + x] == '1') { on_n2++; if (first2 < 0) first2 = x; last2 = x; }
+            printf("      view/waveform flags: 1/4 bar with the patch on -> %d flagged columns starting at x=%d; 1/8 bar after release -> %d flagged columns at x=%d..%d\n", on_n, first_on, on_n2, first2, last2);
+            CHECK(on_n >= 32 && on_n <= 33 && first_on >= 95, "view/waveform: only the columns recorded while the patch was on are flagged (the right quarter)");
+            CHECK(on_n2 == on_n && last2 >= 110 && last2 <= 112, "view/waveform: after release the flagged stretch scrolls left and new columns are not flagged");
+        }
         CHECK(loud >= 30 && loud <= 34 && loud_right && quiet >= 92, "view/waveform: the screen width is one bar - one beat of sound fills the right quarter (32 columns), the rest is a flat line");
 
-        /* --- Waveform の縦は固定 2 倍 (ユーザー指定): -6 dBFS で上下いっぱい、-20 dBFS は 0.1 x 2 x 19 = 4 ドットずつ --- */
+        /* --- Waveform の縦は等倍 (ユーザー指定で固定 2 倍から戻した): 0 dBFS で上下いっぱい、-6 dBFS は半分、-20 dBFS は 0.1 x 19 = 2 ドットずつ --- */
         {
             int span(void) { VGET(); int lo = 99, hi = -1; for (int x = 0; x < 128; x++) { int t = vw[1 + 2 * x] - '0', bo = vw[2 + 2 * x] - '0'; if (t < lo) lo = t; if (bo > hi) hi = bo; } return hi - lo + 1; }
             run_vw(-999, 440, bar_blocks + 20);
+            run_vw(-0.1, 440, bar_blocks + 20); int s0 = span();
             run_vw(-6, 440, bar_blocks + 20); int s6 = span();
             run_vw(-20, 440, bar_blocks + 20); int s20 = span();
             run_vw(-999, 440, 40); run_vw(-20, 440, 20); int s20b = span();   /* 無音の後でも同じ高さ (伸縮しない) */
-            printf("      view/waveform fixed x2: -6 dBFS fills %d of 39 rows, -20 dBFS %d rows (again after silence: %d)\n", s6, s20, s20b);
-            CHECK(s6 >= 38, "view/waveform: the height is a fixed x2 - a -6 dBFS signal fills the screen");
-            CHECK(s20 == 9 && s20b == 9, "view/waveform: -20 dBFS is 9 rows every time (the scale does not move with the signal)");
+            printf("      view/waveform x1: 0 dBFS fills %d of 39 rows, -6 dBFS %d rows, -20 dBFS %d rows (again after silence: %d)\n", s0, s6, s20, s20b);
+            CHECK(s0 >= 37 && s6 >= 19 && s6 <= 21, "view/waveform: the height is x1 - 0 dBFS fills the screen (37 rows: the output soft clip rounds the last dB) and -6 dBFS half of it");
+            CHECK(s20 == 5 && s20b == 5, "view/waveform: -20 dBFS is 5 rows every time (the scale does not move with the signal)");
             run_vw(-999, 440, bar_blocks + 20); VGET();
         }
 
         /* --- Oscilloscope: 'O' + 128 点。立ち上がりのゼロクロスから始まる --- */
         midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
-        sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_click(); sys_jog(1); sys_click();
+        sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_click(); sys_jog(-2); sys_click();   /* Waveform → Spectrum → Oscilloscope */
         midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
         run_vw(-0.1, 215.33, 100);                                     /* 215.33Hz = 2048 サンプルにちょうど 10 周期 */
         n = VGET();
@@ -9773,8 +9795,8 @@ int main(void) {
         CHECK(abs(y0 - 19) <= 2 && abs(y0b - 19) <= 2, "view/oscilloscope: the trace starts at a rising zero crossing, so it stands still");
         { int ymn = 99, ymx = -1; run_vw(-6, 215.33, 100); VGET();
           for (int x = 0; x < 128; x++) { int y = vw[1 + x] - '0'; if (y < ymn) ymn = y; if (y > ymx) ymx = y; }
-          printf("      view/oscilloscope fixed x2: -6 dBFS -> y range %d..%d\n", ymn, ymx);
-          CHECK(ymn <= 1 && ymx >= 37, "view/oscilloscope: fixed x2 too (-6 dBFS fills the screen)"); }
+          printf("      view/oscilloscope x1: -6 dBFS -> y range %d..%d\n", ymn, ymx);
+          CHECK(ymn >= 9 && ymn <= 10 && ymx >= 28 && ymx <= 29, "view/oscilloscope: x1 too (-6 dBFS is half the height)"); }
 
         /* 保存した Mode は再起動後も同じ */
         API->destroy_instance(inst); inst = 0;
@@ -9790,8 +9812,95 @@ int main(void) {
         { double vw_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6; }
           double t0 = vw_ms(); for (int i = 0; i < 200; i++) VGET(); printf("      view/spectrum: one read (4096-point FFT + 128 bands) takes %.3f ms on this machine\n", (vw_ms() - t0) / 200); }
         API->destroy_instance(inst); inst = 0;
-        printf("      view menu: default has no view in status (get_param view = %d chars), menu %d, Waveform %d, Oscilloscope %d, Spectrum %d (stops there %d), saved %d, Delete + jog press -> Normal %d, reload %d\n",
-               def_len, menu_ok, m1, m2, m3, m3b, saved3, reset_ok, reload_ok);
+        printf("      view menu: default has no view in status (get_param view = %d chars), menu %d, Loudness %d, Waveform %d, Oscilloscope %d, Spectrum %d (stops at the end %d), saved %d, Delete + jog press -> Normal %d, reload %d\n",
+               def_len, menu_ok, m0, m1, m2, m3, m3b, saved3, reset_ok, reload_ok);
+        /* --- Loudness: LUFS (BS.1770)。Short-term = 直近 300ms、Integrated = Mode を Loudness にしてからの累計 (ゲート付き) --- */
+        {
+            int lst = 0, lin = 0;
+            void LGET(void) { VGET(); lst = lin = -9999; sscanf(vw, "L%d,%d", &lst, &lin); }
+            if (system("rm -rf ./v1111ld && mkdir -p ./v1111ld/patches") != 0) { }
+            inst = API->create_instance("./v1111ld", "{}");
+            API->set_param(inst, "move_settings_path", "./v1111ld/none.json");
+            HOST_BLOCKS(20);
+            midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+            sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_click(); sys_jog(1); sys_click();    /* Loudness */
+            midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
+            LGET(); int kind = vw[0], st_none = lst, in_none = lin;                 /* 切り替えた直後: どちらも出せない */
+            /* 左右とも 0 dBFS の 1kHz → 0.0 LUFS。-20 dBFS → -20.0 */
+            run_vw(-0.02, 1000, 700); LGET(); int st0 = lst, in0 = lin;
+            /* -23 dBFS を 10 秒 → Short-term はすぐ -23.0、Integrated は 0 と -23 のパワー平均から... にはならず、
+             * 相対ゲート (平均 - 10 LU) より小さい -23 のブロックは数えないので 0.0 付近のまま */
+            run_vw(-23, 1000, 3445); LGET(); int st23 = lst, in23 = lin;
+            /* Short-term は直近 3 秒の平均: -23 の後に 0 dBFS を 1.5 秒 → 半分が 0dB、半分が -23dB のパワー平均 = -3.0 */
+            run_vw(-0.02, 1000, 517); LGET(); int st_half = lst;
+            run_vw(-23, 1000, 3445); LGET();
+            /* 無音 3.6 秒: Short-term は出せない (-inf)、Integrated はそのまま */
+            run_vw(-999, 1000, 1240); LGET(); int st_sil = lst, in_sil = lin;      /* 3.6 秒 (Short-term は直近 3 秒) */
+            /* Mode を切り替えて戻すと Integrated は数え直し: -20 dBFS だけを流すと -20.0 */
+            midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+            sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_click(); sys_jog(1); sys_jog(-1); sys_click();
+            midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
+            LGET(); int in_reset = lin;
+            CHECK(abs(st_half + 30) <= 2, "view/loudness: Short-term is the average of the last 3 seconds (1.5 s at 0 dBFS after -23 dBFS reads -3.0)");
+            printf("      view/loudness: 1.5 s at 0 dBFS after -23 dBFS -> Short-term %.1f\n", st_half / 10.0);
+            run_vw(-20, 1000, 1400); LGET(); int st20 = lst, in20 = lin;
+            /* 静かな部分と大きい部分が 6 LU 差 (ゲートに掛からない): -20 を 4 秒 + -26 を 4 秒 → パワー平均 = -22.0 */
+            run_vw(-26, 1000, 1378); LGET(); int in_mix = lin;
+            /* 低い音は K 特性で小さく読む: 100Hz 0 dBFS は -1.9 LUFS、30Hz は -9.1 LUFS */
+            run_vw(-0.02, 100, 1100); LGET(); int st100 = lst;                   /* 3 秒の窓が入れ替わるまで流す */
+            run_vw(-0.02, 30, 1100); LGET(); int st30 = lst;
+            /* View > Loudness Offset: 1dB 刻み。+8dB にすると Short-term も Integrated も 8.0 大きく出る。保存され、Delete + ジョグ押し込みで 0dB */
+            midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+            sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_jog(2);
+            VST(); int ofs_item = strstr(b, "\"sys\":[1,2,2,0,0]") && strstr(b, "\"Loudness\",\"50fps\",\"0dB\"]");
+            sys_click(); run_blocks(60, 0); sys_jog(1); VST(); int ofs1 = strstr(b, "\"+1dB\"]") != 0;     /* ゆっくり 1 ノッチ = 1dB */
+            for (int i = 0; i < 7; i++) { run_blocks(60, 0); sys_jog(1); } VST(); int ofs8 = strstr(b, "\"+8dB\"]") != 0;
+            sys_click();
+            midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
+            run_vw(-20, 1000, 1100); LGET(); int st_ofs = lst;
+            char all3[400] = ""; { FILE *rf3 = fopen("./v1111ld/settings.txt", "r"); size_t nr3 = rf3 ? fread(all3, 1, 399, rf3) : 0; all3[nr3] = 0; if (rf3) fclose(rf3); }
+            int ofs_saved = strstr(all3, "loud_offset 8\n") != 0;
+            midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+            sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_jog(2);
+            sys_click(); for (int i = 0; i < 40; i++) sys_jog(-1); VST(); int ofs_min = strstr(b, "\"-24dB\"]") != 0; sys_click();
+            midi3(0xB0, 119, 127, 0); sys_click(); midi3(0xB0, 119, 0, 0); VST(); int ofs_rst = strstr(b, "\"50fps\",\"0dB\"]") != 0;
+            midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
+            printf("      view/loudness offset: item %d, 1 slow notch -> +1dB %d, 8 notches -> +8dB %d, -20 dBFS then reads %.1f, saved %d, stops at -24dB %d, Delete + jog press -> 0dB %d\n",
+                   ofs_item, ofs1, ofs8, st_ofs / 10.0, ofs_saved, ofs_min, ofs_rst);
+            CHECK(ofs_item && ofs1 && ofs8 && ofs_min && ofs_rst, "view: Loudness Offset moves in 1dB steps from -24dB to +24dB (default 0dB)");
+            CHECK(abs(st_ofs + 120) <= 1 && ofs_saved, "view/loudness: the offset is added to the reading (-20 dBFS with +8dB reads -12.0) and saved in settings.txt");
+            /* Loudness Offset は Waveform / Oscilloscope の縦にも掛かる: +6dB にすると -6 dBFS が上下いっぱい (0dB のときは半分) */
+            {
+                int span_w(void) { VGET(); int lo = 99, hi = -1; for (int x = 0; x < 128; x++) { int t = vw[1 + 2 * x] - '0', bo = vw[2 + 2 * x] - '0'; if (t < lo) lo = t; if (bo > hi) hi = bo; } return hi - lo + 1; }
+                void set_ofs_mode(int ofs_notches, int mode_jog) {
+                    midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
+                    sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_jog(-8);
+                    sys_click(); sys_jog(mode_jog); sys_click();
+                    sys_jog(2); midi3(0xB0, 119, 127, 0); sys_click(); midi3(0xB0, 119, 0, 0);       /* 0dB に戻してから */
+                    sys_click(); for (int i = 0; i < ofs_notches; i++) { run_blocks(60, 0); sys_jog(1); } sys_click();
+                    midi3(0xB0, 60, 127, 0); midi3(0xB0, 60, 0, 0);
+                }
+                set_ofs_mode(0, 8);  run_vw(-6, 440, 800); int w0 = span_w();      /* Waveform、0dB */
+                set_ofs_mode(6, 8);  run_vw(-6, 440, 800); int w6 = span_w();      /* Waveform、+6dB */
+                set_ofs_mode(6, -2); run_vw(-6, 215.33, 100); VGET();              /* Oscilloscope、+6dB */
+                int omn = 99, omx = -1; for (int x = 0; x < 128; x++) { int y = vw[1 + x] - '0'; if (y < omn) omn = y; if (y > omx) omx = y; }
+                printf("      view offset on the traces: Waveform -6 dBFS spans %d rows at 0dB and %d rows at +6dB; Oscilloscope at +6dB y range %d..%d\n", w0, w6, omn, omx);
+                CHECK(w0 >= 19 && w0 <= 21 && w6 >= 37 && omn <= 1 && omx >= 37, "view: Loudness Offset also scales the Waveform and Oscilloscope height (+6dB makes -6 dBFS fill the screen)");
+            }
+            API->destroy_instance(inst); inst = 0;
+            printf("      view/loudness: right after switching: %d / %d; 1kHz 0 dBFS both channels: Short-term %.1f, Integrated %.1f LUFS; then 10 s at -23 dBFS: %.1f / %.1f; 3 s of silence: %d / %.1f\n",
+                   st_none, in_none, st0 / 10.0, in0 / 10.0, st23 / 10.0, in23 / 10.0, st_sil, in_sil / 10.0);
+            printf("      view/loudness: after switching the Mode away and back: Integrated %d; -20 dBFS: %.1f / %.1f; + the same time at -26 dBFS: Integrated %.1f; 100Hz 0 dBFS %.1f, 30Hz 0 dBFS %.1f\n",
+                   in_reset, st20 / 10.0, in20 / 10.0, in_mix / 10.0, st100 / 10.0, st30 / 10.0);
+            CHECK(kind == 'L' && st_none == -9999 && in_none == -9999, "view/loudness: returns 'L<short-term x10>,<integrated x10>'; right after switching to Loudness neither value exists yet");
+            CHECK(abs(st0) <= 1 && abs(in0) <= 1, "view/loudness: a full-scale 1kHz sine in both channels reads 0.0 LUFS (Short-term and Integrated)");
+            CHECK(abs(st23 + 230) <= 1 && in23 <= 0 && in23 >= -8, "view/loudness: Short-term follows the last 3 seconds (-23.0 after 10 s); Integrated keeps the loud part (blocks more than 10 LU below the average are gated out; the 3 blocks across the change pull it down by about 0.4)");
+            CHECK(st_sil == -9999 && in_sil <= in23 + 1 && in_sil >= in23 - 12, "view/loudness: in silence Short-term drops out (-inf) and Integrated holds its value");
+            CHECK(in_reset == -9999 && abs(st20 + 200) <= 1 && abs(in20 + 200) <= 1, "view/loudness: switching the Mode to Loudness restarts Integrated");
+            CHECK(abs(in_mix + 220) <= 2, "view/loudness: Integrated is the power average of the ungated blocks (-20 and -26 for equal times = -22.0)");
+            CHECK(abs(st100 + 19) <= 3 && abs(st30 + 91) <= 5, "view/loudness: K-weighting - at full scale 100Hz reads -1.9 LUFS and 30Hz -9.1 LUFS (the 38Hz high-pass of BS.1770: -1.2dB / -8.4dB, then the -0.691 offset)");
+        }
+
         /* --- View > Refresh Rate: 50fps (20ms、既定) / 25fps (40ms)。25fps のときだけ status に poll: 40 --- */
         {
             if (system("rm -rf ./v1111rf && mkdir -p ./v1111rf/patches") != 0) { }
@@ -9802,7 +9911,7 @@ int main(void) {
             midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
             sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_jog(1);
             VST(); int at_item = strstr(b, "\"sys\":[1,2,1,0,0]") != 0;
-            sys_click(); sys_jog(-1); VST(); int slow = strstr(b, "\"pvals\":[\"Normal\",\"25fps\"]") && strstr(b, "\"poll\":40,");
+            sys_click(); sys_jog(-1); VST(); int slow = strstr(b, "\"pvals\":[\"FX Name\",\"25fps\",\"0dB\"]") && strstr(b, "\"poll\":40,");
             sys_jog(-1); VST(); int slow2 = strstr(b, "\"25fps\"") != 0;
             sys_click();
             char all2[400] = ""; FILE *rf2 = fopen("./v1111rf/settings.txt", "r"); size_t nr2 = rf2 ? fread(all2, 1, 399, rf2) : 0; all2[nr2] = 0; if (rf2) fclose(rf2);
@@ -9814,18 +9923,18 @@ int main(void) {
             VST(); int reload40 = strstr(b, "\"poll\":40,") != 0;
             midi3(0xB0, 49, 127, 0); midi3(0xB0, 88, 127, 0); midi3(0xB0, 88, 0, 0); midi3(0xB0, 49, 0, 0);
             sys_top(); sys_jog(-8); sys_jog(2); sys_click(); sys_jog(1);
-            sys_click(); sys_jog(1); sys_click(); VST(); int fast = strstr(b, "\"pvals\":[\"Normal\",\"50fps\"]") && !strstr(b, "\"poll\":");
+            sys_click(); sys_jog(1); sys_click(); VST(); int fast = strstr(b, "\"pvals\":[\"FX Name\",\"50fps\",\"0dB\"]") && !strstr(b, "\"poll\":");
             sys_click(); sys_jog(-1); sys_click();
-            midi3(0xB0, 119, 127, 0); sys_click(); midi3(0xB0, 119, 0, 0); VST(); int rst = strstr(b, "\"pvals\":[\"Normal\",\"50fps\"]") && !strstr(b, "\"poll\":");
+            midi3(0xB0, 119, 127, 0); sys_click(); midi3(0xB0, 119, 0, 0); VST(); int rst = strstr(b, "\"pvals\":[\"FX Name\",\"50fps\",\"0dB\"]") && !strstr(b, "\"poll\":");
             API->destroy_instance(inst); inst = 0;
             printf("      view refresh: default has no poll in status %d, item at View[1] %d, left -> 25fps + poll 40 %d (stops %d), saved %d, read back %d, right -> 50fps %d, Delete + jog press -> 50fps %d\n",
                    d_none, at_item, slow, slow2, saved40, reload40, fast, rst);
             CHECK(d_none && at_item && slow && slow2 && fast, "view: Refresh Rate switches 50fps (20ms, default, nothing in status) / 25fps (status carries poll 40)");
             CHECK(saved40 && reload40 && rst, "view: Refresh Rate is saved in settings.txt and read back; Delete + jog press returns it to 50fps");
         }
-        CHECK(def_none && def_len == 0, "view: at the default (Normal) the status carries no view and get_param(\"view\") is empty");
-        CHECK(menu_ok && m1 && m2 && m3 && m3b, "view: System Settings > View > Mode steps Normal / Waveform / Oscilloscope / Spectrum");
-        CHECK(saved3 && reset_ok && reload_ok, "view: the Mode is saved in settings.txt, Delete + jog press returns it to Normal, and it is read back after a restart");
+        CHECK(def_none && def_len == 0, "view: at the default (FX Name) the status carries no view and get_param(\"view\") is empty");
+        CHECK(menu_ok && m0 && m1 && m2 && m3 && m3b, "view: System Settings > View > Mode steps in A-Z order - FX Name / Loudness / Oscilloscope / Spectrum / Waveform (the saved numbers are unchanged)");
+        CHECK(saved3 && reset_ok && reload_ok, "view: the Mode is saved in settings.txt, Delete + jog press returns it to FX Name, and it is read back after a restart");
     }
     /* ======================= v1.11.0: System Settings > Audio > Noise Gate (Line In だけにかけるゲート) ======================= */
     {
@@ -11929,12 +12038,12 @@ int main(void) {
         API->destroy_instance(inst);
         slurp(B_MOD "/settings.txt", st1, sizeof st1);
         CHECK(!strcmp(b, "User/Alpha ro=0 boot=1") && c3 == 41, "bank boot: no record (a v1.9.51 settings.txt) -> the first User bank");
-        CHECK(!strcmp(st1, "seq_mode 1\npunch_quantize 2\nclock_delay -7\nclock_out 0\nline_in 1\nauto_slew 77\nbpm_auto 1\nview_mode 0\nrefresh_ms 20\nng_thresh 0\nng_attack 20\nng_hold 40\nng_release 80\nbank User/Alpha\n"),
+        CHECK(!strcmp(st1, "seq_mode 1\npunch_quantize 2\nclock_delay -7\nclock_out 0\nline_in 1\nauto_slew 77\nbpm_auto 1\nview_mode 0\nrefresh_ms 20\nloud_offset 0\nng_thresh 0\nng_attack 20\nng_hold 40\nng_release 80\nbank User/Alpha\n"),
               "bank boot: the bank it opened is recorded, and the six existing settings keep their values (bpm_auto and the four Noise Gate values, new in v1.11.0, and view_mode are added with their defaults)");
         {   /* 旧版 (v1.9.51) の読み方 = 「語 + 整数」の組が崩れるまで。bank の行が最後なので 6 項目とも読める */
             FILE *f = fopen(B_MOD "/settings.txt", "r"); char key[64]; int val, nread = 0, slew = -1;
             if (f) { while (fscanf(f, "%63s %d", key, &val) == 2) { nread++; if (!strcmp(key, "auto_slew")) slew = val; } fclose(f); }
-            CHECK(nread == 13 && slew == 77, "bank boot: a v1.9.51 build still reads all six settings (and skips over bpm_auto and the four ng_* lines) from the new settings.txt");
+            CHECK(nread == 14 && slew == 77, "bank boot: a v1.9.51 build still reads all six settings (and skips over bpm_auto and the four ng_* lines) from the new settings.txt");
         }
 
         /* (4) 記録どおりのバンク (名前に空白) → 消すと User の先頭へ */
@@ -12099,7 +12208,7 @@ int main(void) {
         CHECK(file_ok && in_list && lv == 1 && cur == 1 && ed == 0, "sys: File lists Patch Bank Load / Save / Rename / Delete (actions without a value; pressing opens the bank list)");
         /* 各カテゴリの中身 */
         sys_back(); sys_jog(1); sys_click(); ST(); int audio_ok = strstr(b, "\"pnames\":[\"Line In\",\"Line-In Gate\"]") && strstr(b, "\"pvals\":[\"On\",\"Off\"]");   /* 既定 On (v1.11.0) */
-        sys_back(); sys_jog(1); sys_click(); ST(); int view_ok = strstr(b, "\"pnames\":[\"Mode\",\"Refresh Rate\"]") && strstr(b, "\"pvals\":[\"Normal\",\"50fps\"]");   /* v1.11.0: Audio の次 */
+        sys_back(); sys_jog(1); sys_click(); ST(); int view_ok = strstr(b, "\"pnames\":[\"Mode\",\"Refresh Rate\",\"Level Offset\"]") && strstr(b, "\"pvals\":[\"FX Name\",\"50fps\",\"0dB\"]");   /* v1.11.0: Audio の次 */
         sys_back(); sys_jog(1); sys_click(); ST(); int midi_ok = strstr(b, "\"pnames\":[\"MIDI Clock Out\",\"MIDI Clock Delay\"]") && strstr(b, "\"pvals\":[\"On\",\"+0ms\"]");
         sys_back(); sys_jog(1); sys_click(); ST(); int seq_ok = strstr(b, "\"pnames\":[\"Seq Mode\",\"Punch-In Quantize\",\"Automation Slew\"]") && strstr(b, "\"pvals\":[\"Standard\",\"Off\",\"0%\"]");
         CHECK(audio_ok && view_ok && midi_ok && seq_ok, "sys: Audio = Line In, Line-In Gate / View = Mode / MIDI = MIDI Clock Out, MIDI Clock Delay / Sequencer = Seq Mode, Punch-In Quantize, Automation Slew");

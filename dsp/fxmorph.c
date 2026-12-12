@@ -619,6 +619,7 @@ static void midi_tool_send(void *ctx, uint8_t status, uint8_t d1, uint8_t d2);
  * Line In の音だけにかける (Move 内部の音にはかけない)。Threshold を一番下まで回すと Off = ゲートを通さない (既定)。
  * 範囲と既定値は非表示の FX「NoiseGate」と同じ: Threshold -60.0〜0.0dB / Attack 0.1〜100ms (0.2ms) /
  * Hold 0〜500ms (100ms) / Release 1〜1000ms (16ms)。全バンク共通で settings.txt に保存する */
+#define LOUD_OFS_MAX 24       /* View > Loudness Offset の範囲 (±dB) */
 #define NG_THR_MAX 601
 #define NG_K_MAX   200
 #define NG_ATK_DEF 20      /* 0.1 * 1000^0.1 = 0.2ms */
@@ -662,6 +663,7 @@ static void sys_settings_save(const fxm_t *m) {
     fprintf(f, "bpm_auto %d\n", m->bpm_auto);
     fprintf(f, "view_mode %d\n", m->view_mode);
     fprintf(f, "refresh_ms %d\n", m->refresh_ms);
+    fprintf(f, "loud_offset %d\n", m->view.ld_offset);
     fprintf(f, "ng_thresh %d\nng_attack %d\nng_hold %d\nng_release %d\n", m->ng_thr_k, m->ng_atk_k, m->ng_hold_k, m->ng_rel_k);   /* Noise Gate (Line In)。`bank` より前 */
     /* ↑ bpm_auto = v1.11.0: BPM の int / auto を覚える (ユーザー仕様。既定は auto) */
     /* 今のバンク (v1.10.0)。`bank <root>/<name>`。名前は空白を含みうるので行末までが値。
@@ -704,6 +706,7 @@ static void sys_settings_load(fxm_t *m) {
         else if (!strcmp(key, "line_in"))        m->line_in_user = val ? 1 : 0;
         else if (!strcmp(key, "auto_slew"))      m->slew_k = (val < 0) ? 0 : (val > 200 ? 200 : val);
         else if (!strcmp(key, "bpm_auto"))       m->bpm_auto = val ? 1 : 0;
+        else if (!strcmp(key, "loud_offset"))    m->view.ld_offset = (val < -LOUD_OFS_MAX) ? -LOUD_OFS_MAX : (val > LOUD_OFS_MAX ? LOUD_OFS_MAX : val);
         else if (!strcmp(key, "refresh_ms"))     m->refresh_ms = (val >= 40) ? 40 : 20;
         else if (!strcmp(key, "view_mode"))      m->view_mode = (val < 0) ? 0 : (val >= VIEW_N_MODES ? VIEW_N_MODES - 1 : val);
         else if (!strcmp(key, "ng_thresh"))      m->ng_thr_k = (val < 0) ? 0 : (val > NG_THR_MAX ? NG_THR_MAX : val);
@@ -2134,14 +2137,14 @@ enum { SYS_SEQ_MODE = 0, SYS_LINE_IN, SYS_CLOCK_OUT, SYS_CLOCK_DELAY, SYS_PUNCH_
        SYS_FILE_LOAD, SYS_FILE_SAVE, SYS_FILE_RENAME, SYS_FILE_DELETE,
        SYS_NOISE_GATE,                                  /* Audio の行。押し込むと下のページへ (値は Threshold を表示するだけ) */
        SYS_NG_THR, SYS_NG_ATK, SYS_NG_HOLD, SYS_NG_REL,   /* Noise Gate のページの 4 項目 */
-       SYS_VIEW_MODE, SYS_VIEW_REFRESH };               /* View > Mode / Refresh Rate (v1.11.0) */
+       SYS_VIEW_MODE, SYS_VIEW_REFRESH, SYS_VIEW_LOUD_OFS };   /* View > Mode / Refresh Rate / Loudness Offset (v1.11.0) */
 #define SYS_NG_N 4
 #define SYS_N_CATS 5
 typedef struct { const char *name; int n; int items[4]; } sys_cat_t;
 static const sys_cat_t SYS_CATS[SYS_N_CATS] = {
     { "File",      4, { SYS_FILE_LOAD, SYS_FILE_SAVE, SYS_FILE_RENAME, SYS_FILE_DELETE } },
     { "Audio",     2, { SYS_LINE_IN, SYS_NOISE_GATE } },
-    { "View",      2, { SYS_VIEW_MODE, SYS_VIEW_REFRESH } },                  /* Audio の次 (ユーザー指定) */
+    { "View",      3, { SYS_VIEW_MODE, SYS_VIEW_REFRESH, SYS_VIEW_LOUD_OFS } },                  /* Audio の次 (ユーザー指定) */
     { "MIDI",      2, { SYS_CLOCK_OUT, SYS_CLOCK_DELAY } },
     { "Sequencer", 3, { SYS_SEQ_MODE, SYS_PUNCH_Q, SYS_SLEW } },
 };
@@ -2164,11 +2167,12 @@ static const char *sys_item_name(int id) {
         case SYS_NG_REL:      return "Release";
         case SYS_VIEW_MODE:   return "Mode";
         case SYS_VIEW_REFRESH: return "Refresh Rate";
+        case SYS_VIEW_LOUD_OFS: return "Level Offset";   /* v1.12.0 では Loudness Offset。波形の縦にも掛かるので改名 (ユーザー指定)。settings.txt の key は loud_offset のまま */
     }
     return "";
 }
 /* 値を持つ項目か (File 配下の 4 つは値ではなく動作) */
-static int sys_item_is_value(int id) { return (id >= SYS_SEQ_MODE && id <= SYS_SLEW) || (id >= SYS_NG_THR && id <= SYS_NG_REL) || id == SYS_VIEW_MODE || id == SYS_VIEW_REFRESH; }
+static int sys_item_is_value(int id) { return (id >= SYS_SEQ_MODE && id <= SYS_SLEW) || (id >= SYS_NG_THR && id <= SYS_NG_REL) || id == SYS_VIEW_MODE || id == SYS_VIEW_REFRESH || id == SYS_VIEW_LOUD_OFS; }
 static void sys_item_value(const fxm_t *m, int id, char *buf, size_t n) {
     buf[0] = 0;
     switch (id) {
@@ -2183,6 +2187,7 @@ static void sys_item_value(const fxm_t *m, int id, char *buf, size_t n) {
         case SYS_NG_THR: case SYS_NG_ATK: case SYS_NG_HOLD: case SYS_NG_REL: ng_format(m, id - SYS_NG_THR, buf, n); break;
         case SYS_VIEW_MODE:   snprintf(buf, n, "%s", view_mode_name(m->view_mode)); break;
         case SYS_VIEW_REFRESH: snprintf(buf, n, "%s", m->refresh_ms >= 40 ? "25fps" : "50fps"); break;
+        case SYS_VIEW_LOUD_OFS: if (m->view.ld_offset == 0) snprintf(buf, n, "0dB"); else snprintf(buf, n, "%+ddB", m->view.ld_offset); break;
         default: break;
     }
 }
@@ -2240,17 +2245,25 @@ static void sys_item_turn(fxm_t *m, int id, int delta, float acc) {
         if (v > 200) v = 200;
         if (v != m->slew_k) { m->slew_k = v; sys_settings_save(m); }
     }
+    else if (id == SYS_VIEW_LOUD_OFS) {
+        /* View > Loudness Offset: -24〜+24dB、1 ノッチ = 1dB (速く回したときだけ加速、最大 4dB)。Loudness の表示に足す */
+        int n = (int)lrintf(fabsf(acc) * (float)abs(delta));
+        if (n < 1) n = 1;
+        int v = m->view.ld_offset + (delta > 0 ? n : -n);
+        if (v < -LOUD_OFS_MAX) v = -LOUD_OFS_MAX;
+        if (v > LOUD_OFS_MAX) v = LOUD_OFS_MAX;
+        if (v != m->view.ld_offset) { m->view.ld_offset = v; sys_settings_save(m); }
+    }
     else if (id == SYS_VIEW_REFRESH) {
         /* View > Refresh Rate: 25fps (40ms) / 50fps (20ms)。右 = 50fps */
         int v = (delta > 0) ? 20 : 40;
         if (v != m->refresh_ms) { m->refresh_ms = v; sys_settings_save(m); }
     }
     else if (id == SYS_VIEW_MODE) {
-        /* View > Mode: 4 択。1 ノッチで 1 つ */
-        int v = m->view_mode + (delta > 0 ? 1 : -1);
-        if (v < 0) v = 0;
-        if (v >= VIEW_N_MODES) v = VIEW_N_MODES - 1;
-        if (v != m->view_mode) { m->view_mode = v; sys_settings_save(m); }
+        /* View > Mode: 1 ノッチで 1 つ。画面での並びは A-Z 順 (FX Name / Loudness / Oscilloscope / Spectrum / Waveform)。
+         * Loudness に切り替えた瞬間から Integrated を数え直す (ユーザー指定) */
+        int v = view_mode_step(m->view_mode, delta);
+        if (v != m->view_mode) { m->view_mode = v; if (v == VIEW_LOUDNESS) view_loud_reset(&m->view); sys_settings_save(m); }
     }
     else if (id >= SYS_NG_THR && id <= SYS_NG_REL) {
         /* Noise Gate: Threshold は 0.1dB 刻みで 601 段あるので、速く回したときの加速を 2 乗 (最大 16 段) にする。
@@ -2280,6 +2293,7 @@ static void sys_item_default(fxm_t *m, int id) {
     else if (id == SYS_SLEW && m->slew_k)                { m->slew_k = 0; changed = 1; }
     else if (id == SYS_VIEW_MODE && m->view_mode)        { m->view_mode = VIEW_NORMAL; changed = 1; }
     else if (id == SYS_VIEW_REFRESH && m->refresh_ms != 20) { m->refresh_ms = 20; changed = 1; }
+    else if (id == SYS_VIEW_LOUD_OFS && m->view.ld_offset) { m->view.ld_offset = 0; changed = 1; }
     else if (id == SYS_NG_THR && m->ng_thr_k)            { m->ng_thr_k = 0; changed = 1; }
     else if (id == SYS_NG_ATK && m->ng_atk_k != NG_ATK_DEF)   { m->ng_atk_k = NG_ATK_DEF; changed = 1; }
     else if (id == SYS_NG_HOLD && m->ng_hold_k != NG_HOLD_DEF) { m->ng_hold_k = NG_HOLD_DEF; changed = 1; }
@@ -5903,7 +5917,8 @@ static void fxm_process_block(void *inst, int16_t *io, int frames) {
         mixL[n] = l; mixR[n] = r;       /* View 用: クリップ後の値 (この後 mix は使わない) */
     }
     /* View > Mode (v1.11.0): FX を通った後の出力を表示用に溜める (リングと列の更新だけ。FFT は読み出し側) */
-    view_feed(&m->view, mixL, mixR, frames, fxm_effective_bpm(m, 0));
+    view_feed(&m->view, mixL, mixR, frames, fxm_effective_bpm(m, 0), m->patch_active);
+    if (m->view_mode == VIEW_LOUDNESS) view_loud_feed(&m->view, mixL, mixR, frames);
 
     /* LEDs */
     if (m->leds_dirty) {

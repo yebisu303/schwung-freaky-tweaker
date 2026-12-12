@@ -101,23 +101,26 @@ Line-In Gate:
 
 ■ View
 Mode:
-　Patch Modeの画面で、
-　Behaviourの行より下に
-　何を出すか (初期値Normal)。
-　Normal: 4行のFX名
-　Waveform: 流れる波形
-　　(横幅 = 1小節)
-　Oscilloscope: 直近46msの
-　　波形
-　Spectrum: 20Hz〜20kHzの
-　　スペクトラム
-　　(縦は-60〜0dB)
-　FXを通った後の音を
-　表示します。
+　Patch Modeの下半分の表示
+　(初期値FX Name)。FXを
+　通った後の音を出します。
+　FX Name: 4行のFX名
+　Loudness: LUFS。左が直近
+　　3秒、右が切り替えて
+　　からの累計
+　Oscilloscope: 直近46ms
+　Spectrum: 20Hz〜20kHz
+　Waveform: 1小節ぶんの波形
+　ON中はOscilloscopeが、
+　ONだった区間はWaveformが
+　白黒反転します。
 Refresh Rate:
-　画面を書き換える速さ
-　(50fps / 25fps、
+　画面の更新 (50 / 25fps、
 　初期値50fps)。
+Level Offset:
+　Loudnessの表示に足す値
+　(±24dB、初期値0dB)。
+　波形の縦にも掛かります。
 
 ■ MIDI
 MIDI Clock Out:
