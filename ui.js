@@ -54,7 +54,7 @@ const LED_REFRESH_MS = 3000;
  * draw_image が使えない/画像が無い環境では自動的に飛ばす。 */
 const SPLASH_MS = 2000;
 /* module.json の version と揃えること (JS から module.json は読めないため) */
-const MODULE_VERSION = "1.13.9";
+const MODULE_VERSION = "1.14.0";
 const SPLASH_PATH = "/data/UserData/schwung/modules/overtake/freakytweaker/img/splash.png";
 let splashUntil = 0;
 let splashDead = false;
@@ -1642,6 +1642,105 @@ function drawDialog() {
     else drawBoxOverlay(msg, ["OK"], 0);
 }
 
+/* ---- スクリーンリーダー (v1.14.0。Schwung のカタログの掲載条件) ----
+ * 画面が変わったとき・カーソルが動いたとき・値が変わったときに、その内容を host_send_screenreader() へ送る
+ * (Schwung 側で読み上げが有効なときだけ声になる)。shared/screen_reader.mjs の announce() と同じ判定だが、
+ * 古い Schwung に無い関数でモジュールの読み込みごと失敗しないよう、import せずここに書いている。
+ * 値はノブを回している間ずっと変わるので、SR_SETTLE_MS のあいだ変化が止まってから読む */
+const SR_SETTLE_MS = 250;
+let srPrev = null;                 /* 前回の状態 (画面ごとの「読む文」) */
+let srPending = "", srPendingAt = 0;
+function srSay(text) {
+    if (!text) return;
+    try {
+        if (typeof shadow_get_display_mode === "function" && shadow_get_display_mode() !== 1) return;
+        if (typeof host_send_screenreader === "function") host_send_screenreader(String(text));
+        else if (typeof host_announce_screenreader === "function") host_announce_screenreader(String(text));
+    } catch (e) {}
+}
+function srRows() {
+    const rows = status.rows || [];
+    const out = [];
+    for (let r = 0; r < rows.length && r < 4; r++) {
+        const fx = rows[r] && rows[r].fx;
+        out.push("Row " + (r + 1) + " " + ((fx && fx !== "-") ? fx : "empty"));
+    }
+    return out.join(", ");
+}
+function srBehaviour() {
+    if (status.punch_rec) return "Punch-In Rec";
+    if (status.seq_run && status.seq_rec) return "Step Rec";
+    return (status.behaviour === 1) ? "Punch-In" : "Toggle";
+}
+/* いまの画面を { screen: 画面が変わったら読む文, item: カーソルが動いたら読む文, value: 止まってから読む文 } にする */
+function srDescribe() {
+    const names = status.pnames || [], vals = status.pvals || [];
+    const pv = (i) => (i >= 0 && i < names.length) ? (String(names[i]) + ((vals[i] !== undefined && String(vals[i]) !== "") ? ": " + String(vals[i]) : "")) : "";
+    const tk = status.touch ? ((status.touch.knob | 0) - 1) : -1;
+    const patch = "Patch " + (((status.view_patch >= 0) ? status.view_patch : (status.patch | 0)) + 1);
+    if (status.help) return { screen: "Manual. The same text is in Schwung Help, under Modules", item: "", value: "" };
+    if (status.sys_menu && status.dlg) {
+        const d = status.dlg, msg = (d.msg || []).map(String).filter((x) => x).join(" ");
+        return { screen: msg, item: (d.t === 1) ? (d.sel ? "OK" : "Cancel") : "OK", value: "" };
+    }
+    if (status.sys_menu && status.name) return { screen: String(status.name.t || "Name"), item: "", value: String(status.name.s || "") };
+    if (status.list && status.list.items) {
+        const l = status.list, sel = (typeof l.sel === "number") ? l.sel : (l.cur - (l.first || 0));
+        return { screen: l.title ? String(l.title) : "Sample list", item: String(l.items[sel] !== undefined ? l.items[sel] : ""), value: "" };
+    }
+    if (status.sys_menu) {
+        const sys = status.sys || [0, 0, 0, 0], cur = sys[2] | 0;
+        const head = (sys[0] | 0) === 0 ? "System Settings" : ((sys[4] | 0) ? "Line-In Gate" : String(SYS_CATS[sys[1] | 0] || "System Settings"));
+        return { screen: head, item: String(names[cur] !== undefined ? names[cur] : ""), value: String(vals[cur] !== undefined ? vals[cur] : "") };
+    }
+    if (status.loop_set) return { screen: "Looper Settings", item: (tk >= 0) ? String(names[tk] || "") : "", value: (tk >= 0) ? String(vals[tk] || "") : "" };
+    if (status.ka >= 0) return { screen: "Knob Assign, patch " + ((status.ka | 0) + 1), item: (tk >= 0) ? String(names[tk] || "") : "", value: (tk >= 0) ? String(vals[tk] || "") : "" };
+    if (status.fxsel_row >= 0) {
+        const i = status.fxsel_idx | 0, list = fxNames || [];
+        return { screen: "FX Select, row " + ((status.fxsel_row | 0) + 1), item: (i <= 0) ? "None" : String((list[i - 1] && list[i - 1].n) || ""), value: "" };
+    }
+    if (status.patch_mode || status.shift) {
+        let lp = "";
+        if ((status.loop_state | 0) === 1) lp = "Looper recording";
+        else if ((status.loop_state | 0) === 2) lp = "Loop of " + (status.loop_bars || 1) + " bars";
+        return { screen: (status.patch_mode ? "Patch Mode, " : "Patch select, ") + patch + ", " + srRows(), item: patch,
+                 value: [srBehaviour(), status.seq_run ? "playing" : "stopped", lp].filter((x) => x).join(", ") };
+    }
+    if (status.edit_row >= 0) return { screen: "Morph Edit, row " + ((status.edit_row | 0) + 1) + ", " + (status.edit_end ? "End" : "Start"),
+                                       item: (tk >= 0) ? String(names[tk] || "") : "", value: (tk >= 0) ? String(vals[tk] || "") : "" };
+    if (status.common_row >= 0) return { screen: "Common Edit, row " + ((status.common_row | 0) + 1),
+                                         item: (tk >= 0) ? String(names[tk] || "") : "", value: (tk >= 0) ? String(vals[tk] || "") : "" };
+    return { screen: "Edit Mode, " + patch + ", " + srRows(), item: patch, value: status.seq_run ? "playing" : "" };
+}
+function srUpdate() {
+    if (!status) return;
+    let d;
+    try { d = srDescribe(); } catch (e) { return; }
+    const now = Date.now();
+    if (!srPrev) { srPrev = d; srSay("Freaky Tweaker. " + d.screen); return; }   /* 起動直後 */
+    const kind = (x) => x.screen.split(",")[0];
+    if (kind(d) !== kind(srPrev)) {
+        /* 画面が変わった: 画面の名前と、いまのカーソル・値をまとめて読む */
+        srSay([d.screen, d.item, d.value].filter((x) => x).join(". "));
+        srPending = "";
+    } else if (d.screen !== srPrev.screen && d.item === srPrev.item) {
+        srSay(d.screen); srPending = "";                       /* 同じ画面のまま中身 (行の FX や Start / End) が変わった */
+    } else if (d.item !== srPrev.item) {
+        srSay([d.item, d.value].filter((x) => x).join(": ")); srPending = "";
+    } else if (d.value !== srPrev.value) {
+        srPending = d.value; srPendingAt = now;                /* 値は止まってから */
+    }
+    if (srPending && now - srPendingAt >= SR_SETTLE_MS) { srSay(srPending); srPending = ""; }
+    /* バンクの完了メッセージと OSC の音量 */
+    const done = status.bank_done ? String(status.bank_done) : "";
+    if (done && done !== srPrev.done) srSay(done);
+    d.done = done;
+    const ov = (typeof status.osc_vol_seq === "number") ? status.osc_vol_seq : -1;
+    if (srPrev.ov !== undefined && srPrev.ov >= 0 && ov !== srPrev.ov) srSay("Volume Adjust: " + oscVolText(status.osc_vol | 0));
+    d.ov = ov;
+    srPrev = d;
+}
+
 globalThis.tick = function () {
     pollLineIn();
     flushMidiToDsp();
@@ -1712,6 +1811,8 @@ globalThis.tick = function () {
         }
         if (oscVolUntil > 0) needsRedraw = true;      /* 表示中と、消す瞬間の描き直し */
     }
+
+    srUpdate();     /* スクリーンリーダー (描き直しの有無によらず、状態が変わったら読む) */
 
     if (!needsRedraw) return;
     needsRedraw = false;

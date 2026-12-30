@@ -66,6 +66,8 @@ fi
 cp module.json ui.js dist/freakytweaker/
 # ライセンス表記も配布物に入れる (Schwung のヘッダ (MIT) の表記を含むため)
 cp LICENSE THIRD_PARTY_NOTICES.md dist/freakytweaker/
+# Schwung のヘルプ画面 (Global Settings > System > Help) 用の文章 (v1.14.0。scripts/make_help_json.py が docs/help_en から作る)
+[ -f help.json ] && cp help.json dist/freakytweaker/
 # 画像は img/ にまとめてある (実機でも freakytweaker/img/ に置く。ui.js の SPLASH_PATH / HELP_DIR 参照)。
 # スプラッシュ画像 (無くても動くので存在すればコピー)
 mkdir -p dist/freakytweaker/img

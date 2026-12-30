@@ -4,6 +4,17 @@ Freaky Tweaker (Ableton Move / Schwung overtake module) の変更履歴。
 新しいものが上。番号は `module.json` / `release.json` の version と同じ。
 変更を加えるたびに番号を上げる (機能の追加は 2 桁目、小さい修正は 3 桁目)。
 
+## v1.14.0
+
+Schwung のモジュールカタログへ掲載するための対応 (Schwung の `CONTRIBUTING.md` / `docs/MODULES.md` の条件)。音と操作は v1.13.9 と同じ。
+
+- **`help.json` を同梱**: Schwung のヘルプ画面 (Global Settings > System > Help > Modules) で読める英語の説明。モジュール内のヘルプ (Mute) と同じ内容を、
+  Schwung のフォントの幅に合わせて折り返したもの (39 項目)。`scripts/make_help_json.py` が `docs/help_en/*.txt` から作る
+- **スクリーンリーダー対応**: 画面が変わったとき、カーソルが動いたとき、値が変わったとき (ノブは止まってから) に、その内容を読み上げ用に送る。
+  Schwung で読み上げを有効にしているときだけ声になる
+- `module.json` に `min_host_version` 1.10.0 (動作を確認している Schwung の版)
+- `.github/workflows/release.yml`: タグ `v*` を push すると、`deploy.ps1` と同じ Debian bookworm でビルドして Release に tarball を添付する
+
 ## v1.13.9
 
 - `THIRD_PARTY_NOTICES.md` から「4. Logo images — NOT covered by the MIT License」の章を削除 (作者の指示)。

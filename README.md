@@ -17,7 +17,7 @@
 最大4系統のFXを、右端エンコーダ「**FX Amount**」の位置ひとつでモーフィングする
 **単体動作(Overtake)エフェクター**。Moveの通常UIを完全に乗っ取って動作する。
 
-> 現在のバージョン: **v1.13.9** (`module.json`)。FX は 32 種 (Insert 22 / Send 4 / Sound Generator 3 / MIDI Tool 3)。
+> 現在のバージョン: **v1.14.0** (`module.json`)。FX は 32 種 (Insert 22 / Send 4 / Sound Generator 3 / MIDI Tool 3)。
 > ほかに非表示の FX が 1 つ (Noise Gate。v1.9.0 で選択画面から外した。コードと登録は残してある)。
 
 > **⚠ 使う前に: Schwung の設定 Shortcuts → Open With を `Shift+Vol` にしてください。**
@@ -87,6 +87,8 @@ Move 本体の音として最終ミックスに入るので、そのままFXが�
 freakytweaker/
 ├── LICENSE                  … MIT (Yebisu303)
 ├── release.json             … Schwung のモジュールカタログ用 (version と Release の添付ファイル URL)
+├── help.json                … Schwung のヘルプ画面用の文章 (v1.14.0。`scripts/make_help_json.py` が docs/help_en から作る。手で編集しない)
+├── .github/workflows/release.yml … タグ v* を push すると Debian bookworm でクロスビルドして Release に tarball を添付 (v1.14.0)
 ├── THIRD_PARTY_NOTICES.md   … Schwung のヘッダ (MIT) / k8x12 フォント / Freeverb の定数
 ├── module.json              … id / version / author、component_type: "overtake"、ui.js + dsp.so
 ├── ui.js                    … 画面描画 / MIDIブリッジ / LED送出 / 定数注入 (QuickJS)

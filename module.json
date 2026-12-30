@@ -1,7 +1,8 @@
 {
     "id": "freakytweaker",
     "name": "Freaky Tweaker",
-    "version": "1.13.9",
+    "version": "1.14.0",
+    "min_host_version": "1.10.0",
     "abbrev": "FRKY",
     "description": "Dry + up to 3 FX rows morphed by a single FX Amount encoder, with a patch sequencer",
     "author": "Yebisu303",

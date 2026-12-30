@@ -854,6 +854,52 @@ for (const [name, over, word] of invCases) {
   else { console.log("FAIL invert/" + name + ": fills=" + JSON.stringify(globalThis.__fills.slice(0,4)) + " black=" + JSON.stringify(black)); failures++; }
 }
 
+/* ---- v1.14.0: スクリーンリーダー。画面・カーソル・値が変わったときだけ host_send_screenreader() を呼ぶ ---- */
+{
+  const said = [];
+  globalThis.host_send_screenreader = (t) => { said.push(String(t)); };
+  const run = async (over, ticks) => { variant = Object.assign({}, STATUS, over); for (let i = 0; i < (ticks || 6); i++) { globalThis.tick(); await new Promise(r => setTimeout(r, 60)); } };
+  const bad = [];
+  const E = { patch_mode: 0, edit_row: -1, common_row: -1, fxsel_row: -1, sys_menu: 0, loop_set: 0, ka: -1, help: 0, shift: 0, touch: null, list: null, loop_state: 0, seq_run: 0, seq_rec: 0, punch_rec: 0, patch_active: 0, behaviour: 0 };
+  await run(E); said.length = 0;
+  /* 画面が変わる: Patch Mode へ。画面名、パッチ番号、行の FX を読む。同じ状態が続く間は何も読まない */
+  await run(Object.assign({}, E, { patch_mode: 1 }));
+  const s1 = said.slice(); said.length = 0;
+  await run(Object.assign({}, E, { patch_mode: 1 }), 8);
+  const quiet = said.length;
+  if (s1.length !== 1 || !/^Patch Mode, Patch 1, Row 1 /.test(s1[0]) || !/Toggle, stopped/.test(s1[0]) || quiet !== 0) bad.push(`Patch Mode: said ${JSON.stringify(s1)}, then ${quiet} more while nothing changed`);
+  /* Behaviour が変わる (値): 止まってから 1 回 */
+  said.length = 0; await run(Object.assign({}, E, { patch_mode: 1, behaviour: 1 }), 8);
+  if (said.length !== 1 || said[0] !== "Punch-In, stopped") bad.push("Behaviour: " + JSON.stringify(said));
+  /* Morph Edit: 画面名 → ノブに触れると「名前: 値」→ 値が変わると、止まってから値だけ */
+  const M = Object.assign({}, E, { edit_row: 1, edit_end: 0, pnames: ["Cutoff", "Resonance", "Type"], pvals: ["200Hz", "30%", "LP"] });
+  said.length = 0; await run(M);
+  const m1 = said.slice(); said.length = 0;
+  await run(Object.assign({}, M, { touch: { knob: 2, value: "30%" } }));
+  const m2 = said.slice(); said.length = 0;
+  for (const v of ["31%", "33%", "36%"]) await run(Object.assign({}, M, { pvals: ["200Hz", v, "LP"], touch: { knob: 2, value: v } }), 1);
+  const during = said.length;
+  await run(Object.assign({}, M, { pvals: ["200Hz", "36%", "LP"], touch: { knob: 2, value: "36%" } }), 8);
+  if (m1.join("|") !== "Morph Edit, row 2, Start" || m2.join("|") !== "Resonance: 30%" || during !== 0 || said.join("|") !== "36%")
+    bad.push(`Morph Edit: ${JSON.stringify(m1)} / touch ${JSON.stringify(m2)} / ${during} while turning / after ${JSON.stringify(said)}`);
+  /* System Settings: カテゴリ名、カーソルの項目と値。カーソルが動くと次の項目 */
+  const SY = Object.assign({}, E, { sys_menu: 1, sys: [1, 1, 0, 0, 0], pnames: ["Line In", "Line-In Gate"], pvals: ["On", ""] });
+  said.length = 0; await run(SY);
+  const y1 = said.slice(); said.length = 0;
+  await run(Object.assign({}, SY, { sys: [1, 1, 1, 0, 0] }));
+  if (y1.join("|") !== "Audio. Line In. On" || said.join("|") !== "Line-In Gate") bad.push(`System Settings: ${JSON.stringify(y1)} / ${JSON.stringify(said)}`);
+  /* FX Select: 行の番号と、選んでいる FX の名前 */
+  said.length = 0; await run(Object.assign({}, E, { fxsel_row: 2, fxsel_idx: 0 }));
+  if (said.join("|") !== "FX Select, row 3. None") bad.push("FX Select: " + JSON.stringify(said));
+  /* 読み上げの関数が無い Schwung でも落ちない */
+  delete globalThis.host_send_screenreader;
+  let threw = "";
+  try { await run(Object.assign({}, E, { patch_mode: 1 })); await run(E); } catch (e) { threw = String(e); }
+  if (threw) bad.push("without host_send_screenreader: " + threw);
+  if (bad.length) { console.log("FAIL screen_reader: " + bad.join("; ")); failures++; }
+  else console.log('ok   screen_reader: screen / item / value changes are announced once (values after they settle), nothing while idle, and no error without the host function');
+}
+
 globalThis.onMidiMessageInternal && globalThis.onMidiMessageInternal([0x0b,0xB0,49,127]);
 globalThis.onUnload && globalThis.onUnload();
 console.log("btnLED calls:", globalThis.__btn, " padLED calls:", globalThis.__leds,
