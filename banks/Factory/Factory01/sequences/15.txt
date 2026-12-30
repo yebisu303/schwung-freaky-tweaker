@@ -1,2 +1,11 @@
 # Freaky Tweaker sequence 15
 version 3
+step 1 patch 32 len 2 lock -1 -1 -1 0
+step 3 patch 23 len 3
+step 5 patch 31 len 1
+step 6 patch 31 len 1 lock -1 -1 -1 0
+step 7 patch 32 len 2 lock -1 -1 -1 0
+step 9 patch 24 len 2 lock -1 -1 -1 1000
+step 11 patch 31 len 1
+step 12 patch 23 len 2
+step 14 patch 24 len 3 lock -1 -1 -1 1000

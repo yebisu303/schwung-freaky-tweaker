@@ -1,2 +1,6 @@
 # Freaky Tweaker sequence 05
 version 3
+step 1 patch 21 len 4
+step 5 patch 21 len 4 lock -1 -1 -1 269
+step 9 patch 21 len 4 lock -1 -1 -1 498
+step 13 patch 21 len 4 lock -1 -1 -1 771

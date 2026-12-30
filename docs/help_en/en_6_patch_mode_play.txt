@@ -18,6 +18,8 @@ record pad actions in real
 time.
 
 ■ When Rec is off
+The pad of the patch at the
+playing step blinks fast.
 Press a pad:
   Overrides the sequence
   manually while held.
@@ -45,6 +47,8 @@ Undo + STEP:
   original pattern.
 
 ■ Step Rec (Rec on)
+The pad of the patch at the
+playing step blinks fast.
 Hold STEP and press a pad:
   Places the patch.
 Hold a pad and press STEP:

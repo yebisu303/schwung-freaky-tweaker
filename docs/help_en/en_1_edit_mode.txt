@@ -29,7 +29,7 @@ Turn Knob 8:
 Press Up (+) / Down (-):
   Changes the OSC (Sound
   Generator) volume by 1dB.
-  (-16 to +6dB, for all
+  (-16 to +9dB, for all
   patches; back to 0dB at
   startup)
 Touch Knobs 1-6:

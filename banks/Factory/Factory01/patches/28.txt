@@ -2,7 +2,7 @@
 version 3
 used 1
 modified 1
-color 255 255 255
+color 251 255 255
 row 0
   fx delay
   range 0 7

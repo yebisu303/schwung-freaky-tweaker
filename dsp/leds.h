@@ -39,6 +39,8 @@ typedef struct {
     uint8_t sent_valid[FXM_N_PADS];
     /* blink */
     int blink_pad;          /* -1 = none, 0..31 */
+    int     fast_pad;      /* 50ms 周期で速く点滅させるパッド (-1 = なし)。Step Rec で鳴っているパッチ (v1.13.3) */
+    uint8_t fast_color;
     uint8_t blink_color;
     /* 選択中だが OFF のパッドは、消灯との点滅ではなく
      * 「元の色 ⇄ 白」を 8 段階で揺らす。ON の点滅と見分けるため (v1.4.5〜)。
@@ -84,6 +86,8 @@ void fxm_leds_render_patchmap_audition(fxm_leds_t *l, const struct fxm_patch *pa
 void fxm_leds_render_keys(fxm_leds_t *l, const uint8_t colors[FXM_N_PADS]);
 
 /* 毎オーディオブロック呼ぶ: 点滅処理 + 差分送信(予算内) */
+/* 速い点滅 (25ms ごとに点灯 / 消灯) のパッドを指定する。patch < 0 で解除 (v1.13.3) */
+void fxm_leds_set_fast(fxm_leds_t *l, const fxm_patch_t *patches, int n_patches, int patch);
 void fxm_leds_tick(fxm_leds_t *l, int frames, int sample_rate);
 
 /* 全消灯(モジュールアンロード時) */

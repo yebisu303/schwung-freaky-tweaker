@@ -1,2 +1,9 @@
 # Freaky Tweaker sequence 04
 version 3
+step 1 patch 29 len 2 lock -1 -1 -1 143
+step 3 patch 21 len 2 lock -1 -1 -1 283
+step 5 patch 29 len 2 lock -1 -1 -1 394
+step 7 patch 21 len 2 lock -1 -1 -1 557
+step 9 patch 29 len 3 lock -1 -1 -1 281
+step 12 patch 21 len 3 lock -1 -1 -1 720
+step 13 patch 32 len 4 lock -1 -1 -1 0

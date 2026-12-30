@@ -1,2 +1,8 @@
 # Freaky Tweaker sequence 08
 version 3
+step 1 patch 13 len 3
+step 4 patch 13 len 3 lock -1 -1 -1 242
+step 7 patch 13 len 2 lock -1 -1 -1 432
+step 9 patch 13 len 3 lock -1 -1 -1 636
+step 12 patch 13 len 3 lock -1 -1 -1 821
+step 15 patch 13 len 2 lock -1 -1 -1 1000

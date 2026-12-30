@@ -111,7 +111,9 @@ without doing anything:
   and knob records. A longer
   hold does not delete.
 Delete + STEP:
-  Deletes that step.
+  Rec on: deletes that step.
+  Rec off: deletes the whole
+  pattern of that number.
 Shift + STEP:
   Switches the pattern.
 Undo + STEP:

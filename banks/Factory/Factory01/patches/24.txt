@@ -6,7 +6,7 @@ color 0 255 103
 row 0
   fx reverse
   range 0 7
-  p rate 0.370826 0.363636
+  p rate 0.363636 0.363636
   p trigger 1.000000 1.000000
   p mix 0.350324 1.000000
   p out_gain 0.500000 0.500000

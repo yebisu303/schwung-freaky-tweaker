@@ -1,2 +1,6 @@
 # Freaky Tweaker sequence 16
 version 3
+step 1 patch 7 len 8 lock -1 -1 -1 0
+step 9 patch 23 len 4 lock -1 -1 -1 514
+step 11 patch 23 len 2 lock -1 -1 -1 262
+step 13 patch 8 len 4 lock -1 -1 -1 875

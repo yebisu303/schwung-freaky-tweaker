@@ -369,19 +369,22 @@ static inline double sfx_unswing_pos16(double pos, float swing) {
  *   停止中: 押した瞬間から自分で数える。スイングはかけない (スイングはシーケンス再生中のみ。ユーザー指定)
  * 頭の位置: 走行中は host の pos16。ステップの境目の直後 (0.1 ステップ以内。シーケンスのゲートや Punch-In Quantize) なら
  * 境目に揃える。先読み (Seq Trig Dly がマイナス) のときは次の境目。pos16 は 16 で折り返すので、差分を足して連続にする */
-/* v1.9.48: 間隔 (Rate / Steps / テンポ) が変わったら、**最後に鳴らしたトリガーから**新しい間隔で数え直す
- * (ユーザー報告: パッドで押さえたまま Rate を上げて戻すと鳴らなくなった。v1.9.47 は「頭 + k × 間隔」で
- * 次の位置を出していたため、間隔を変えると次の位置が遠い先へ飛ぶ / 過去へ戻って連打したあと遠い先へ飛んだ)。
- * 数え直しで次の位置がもう過ぎていたら、過ぎたぶんは飛ばして、いまより後の最初の格子点から鳴らす (連打しない) */
+/* v1.9.48: 間隔 (Rate / Steps / テンポ) が変わったら、最後に鳴らしたトリガーから新しい間隔で数え直していた
+ * (ユーザー報告: パッドで押さえたまま Rate を上げて戻すと鳴らなくなった、への対処)。
+ * v1.13.2 (ユーザー指定): **どう変えても、格子は常にゲートの頭 (トリガーオンの瞬間) が基準**。トリガー k の位置は「頭 + k × 間隔」で、
+ * 間隔を変えたら、その新しい間隔の格子のうち「いまより後 (かつ最後に鳴らした位置より後)」の最初の点から鳴らす。
+ * → Rate を変えて元に戻すと、発音位置は変える前と同じ格子に戻る。過ぎた点は飛ばすので連打しないし、遠い先へも飛ばない。
+ * 停止中も 16 分単位で数える (経過サンプル ÷ 16 分 1 つのサンプル数を足していく) ので、テンポが変わっても位置は連続 */
 typedef struct {
     int    running;        /* 1 = シーケンサの位置で数えている */
-    double mpos;           /* いまの楽譜上の位置 (連続、16 分単位) */
+    double mpos;           /* いまの楽譜上の位置 (連続、16 分単位)。走行中 = シーケンサの位置 */
     double last_host;      /* 前回の host pos16 (折り返し検出) */
-    double self;           /* 停止中: 頭からの経過サンプル */
-    long   next_k;         /* 次に鳴らすトリガーの番号 (Euclid のステップ) */
-    double last_at;        /* 最後に鳴らした (または頭の) 位置。走行中 = 楽譜上の位置 / 停止中 = サンプル */
-    double next_at;        /* 次に鳴らす位置 (同じ単位) */
-    double per;            /* next_at を決めたときの間隔 (同じ単位)。0 = まだ決めていない */
+    double self;           /* 停止中: 頭からの経過 (16 分単位。v1.13.2 まではサンプル) */
+    long   next_k;         /* 次に鳴らすトリガーの番号 (Euclid のステップ) = (next_at - head) / per */
+    double head;           /* ゲートの頭の位置 (格子の基準)。走行中 = 楽譜上の位置 / 停止中 = 0 */
+    double last_at;        /* 最後に鳴らした (または頭の) 位置 */
+    double next_at;        /* 次に鳴らす位置 */
+    double per;            /* next_at を決めたときの間隔 (16 分単位)。0 = まだ決めていない */
 } sfx_rhy_t;
 
 static inline void sfx_rhy_start(sfx_rhy_t *r, double host_pos16, int running, int to_next_boundary) {
@@ -398,14 +401,18 @@ static inline void sfx_rhy_start(sfx_rhy_t *r, double host_pos16, int running, i
     } else {
         r->last_at = 0.0;
     }
+    r->head = r->last_at;
     r->next_at = r->last_at;
 }
-/* 間隔 per (その単位) で next_at を決め直す。now = いまの位置。過ぎていたら now より後の最初の格子点へ */
+/* 間隔 per で next_at を決め直す。now = いまの位置。頭 + k × per (k >= 1) のうち、now 以上で、最後に鳴らした位置より後の最初の点 */
 static inline void sfx_rhy_rebase(sfx_rhy_t *r, double per, double now) {
     r->per = per;
-    double nx = r->last_at + per;
-    if (nx < now) nx = r->last_at + ceil((now - r->last_at) / per) * per;
-    r->next_at = nx;
+    double from = (now > r->last_at) ? now : r->last_at;
+    double kf = ceil((from - r->head) / per - 1e-9);
+    if (kf < 1.0) kf = 1.0;
+    if (r->head + kf * per <= r->last_at + 1e-9) kf += 1.0;     /* 最後に鳴らした点そのものは二度鳴らさない */
+    r->next_k = (long)kf;
+    r->next_at = r->head + kf * per;
 }
 /* 毎サンプル (frames = 1) で呼ぶ。鳴らすトリガーがあれば その番号 (k >= 1)、無ければ -1。
  * per16 = 1 単位の長さ (16 分単位)。lead16 = 先読み (実時間の 16 分単位)。swing = シーケンサのスイング。
@@ -416,7 +423,7 @@ static inline long sfx_rhy_tick(sfx_rhy_t *r, double host_pos16, int running, do
     if (running != r->running) {
         /* 走行 ⇄ 停止が切り替わった: いまを頭として数え直す (その瞬間には鳴らさない) */
         sfx_rhy_start(r, host_pos16, running, 0);
-        if (running) { r->last_at = host_pos16; r->next_at = host_pos16; }
+        if (running) { r->last_at = host_pos16; r->head = host_pos16; r->next_at = host_pos16; }
         return -1;
     }
     if (running) {
@@ -425,19 +432,18 @@ static inline long sfx_rhy_tick(sfx_rhy_t *r, double host_pos16, int running, do
         if (d < 0.0) d = 0.0;
         r->mpos += d;
         r->last_host = host_pos16;
-        if (r->per <= 0.0) { r->per = per16; r->next_at = r->last_at + per16; }
+        if (r->per <= 0.0) { r->per = per16; r->next_k = 1; r->next_at = r->head + per16; }
         else if (fabs(per16 - r->per) > 1e-9) sfx_rhy_rebase(r, per16, r->mpos + lead16);
         double now = sfx_unswing_pos16(r->mpos, swing) + lead16;
         double due = sfx_unswing_pos16(r->next_at, swing);
-        if (due <= now) { r->last_at = r->next_at; r->next_at += per16; return r->next_k++; }
+        if (due <= now) { long k = r->next_k; r->last_at = r->next_at; r->next_k = k + 1; r->next_at = r->head + (double)(k + 1) * per16; return k; }
         return -1;
     }
-    r->self += (double)frames;
     if (samples16 < 1.0) samples16 = 1.0;
-    double per = per16 * samples16;          /* 停止中はサンプルで数える (テンポが変わっても数え直す) */
-    if (r->per <= 0.0) { r->per = per; r->next_at = r->last_at + per; }
-    else if (fabs(per - r->per) > 1e-6) sfx_rhy_rebase(r, per, r->self);
-    if (r->self >= r->next_at) { r->last_at = r->next_at; r->next_at += per; return r->next_k++; }
+    r->self += (double)frames / samples16;   /* 停止中も 16 分単位で数える (テンポが変わっても位置は連続) */
+    if (r->per <= 0.0) { r->per = per16; r->next_k = 1; r->next_at = r->head + per16; }
+    else if (fabs(per16 - r->per) > 1e-9) sfx_rhy_rebase(r, per16, r->self);
+    if (r->self >= r->next_at - 1e-9) { long k = r->next_k; r->last_at = r->next_at; r->next_k = k + 1; r->next_at = r->head + (double)(k + 1) * per16; return k; }
     return -1;
 }
 

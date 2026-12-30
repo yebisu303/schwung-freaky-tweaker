@@ -7,7 +7,7 @@ row 0
   fx euclidsampler
   range 0 7
   curve -1.000000
-  c sample 0.700000
+  c sample 0.125000
   file sample factory/KICK_1.wav
   c mode 1.000000
   p mode 1.000000 1.000000
@@ -25,7 +25,7 @@ row 0
 row 1
   fx euclidsampler
   range 0 7
-  c sample 0.850000
+  c sample 0.250000
   file sample factory/SNARE_1.wav
   c mode 1.000000
   p mode 1.000000 1.000000
@@ -43,7 +43,7 @@ row 1
 row 2
   fx euclidsampler
   range 0 7
-  c sample 0.450000
+  c sample 0.000000
   file sample factory/CHH_1.wav
   c mode 1.000000
   p mode 1.000000 1.000000
@@ -61,7 +61,7 @@ row 2
 row 3
   fx euclidsampler
   range 0 7
-  c sample 0.800000
+  c sample 0.187500
   file sample factory/RIDE_1.wav
   c mode 1.000000
   p mode 1.000000 1.000000

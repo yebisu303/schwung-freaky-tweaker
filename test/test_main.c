@@ -31,6 +31,7 @@ extern plugin_api_v2_t *move_plugin_init_v2(const host_api_v1_t *host);
 #include "../dsp/patches.h"
 #include "../dsp/bank.h"
 void fxm_bank_set_flat_test(int on);
+void fxm_default_bpm_set_test(float bpm);
 #include "../dsp/autobpm.h"
 #include "../dsp/leds.h"
 #include "../dsp/palette_rgb.h"
@@ -234,6 +235,8 @@ int main(void) {
     /* v1.10.0: ここから下の (v1.9.51 までの) テストは <module_dir>/patches/NN.txt を直接読み書きするので、
      * <module_dir> そのものを 1 つのバンクとして開く形で動かす。バンクの解決は末尾の「v1.10.0 Phase 1」で試す */
     fxm_bank_set_flat_test(1);
+    /* v1.13.7: 起動時の BPM は 140 になったが、以下のテストは 120 での実測が多いので 120 で動かす。140 そのものは末尾で確かめる */
+    fxm_default_bpm_set_test(120.f);
     /* ---------- unit: mapping ---------- */
     fxm_row_t row; memset(&row, 0, sizeof(row));
     row.start_pos = 1; row.end_pos = 5;          /* 1/7 .. 5/7 (左端0% 右端100%) */
@@ -2985,6 +2988,21 @@ int main(void) {
             if (v) on = 1; else off = 1;
         }
         CHECK(on && off, "audition: the playing patch blinks fast during audition");
+        /* v1.13.4: 点灯 / 消灯が 25ms ごと (1 周 50ms) であることを 1 ブロック刻みで測る */
+        {
+            int tg = 0, pv = -1, rn = 0, mn = 9999, mx = 0;
+            for (int t = 0; t < 250; t++) {
+                run_blocks(1, 0);
+                API->get_param(inst, "leds", b, sizeof(b));
+                const char *p = b; int v = 0;
+                for (int i = 0; i <= pad6; i++) { v = atoi(p); const char *n = strchr(p, ','); if (!n) break; p = n + 1; }
+                v = v != 0;
+                if (pv >= 0 && v != pv) { if (tg > 0) { if (rn < mn) mn = rn; if (rn > mx) mx = rn; } tg++; rn = 0; }
+                rn++; pv = v;
+            }
+            printf("      audition fast blink: %d toggles in 250 blocks (725ms), on/off spans %.1f..%.1f ms\n", tg, mn * 128 / 44.1, mx * 128 / 44.1);
+            CHECK(tg >= 26 && mn * 128 / 44.1 > 20.0 && mx * 128 / 44.1 < 30.0, "audition: the playing patch blinks every 25ms (50ms cycle), independent of the step timing (v1.13.4)");
+        }
         midi3(0xB0, 16 + 3, 0, 0);            /* 離す */
         run_blocks(5, 0);
         API->get_param(inst, "status", b, sizeof(b));
@@ -10724,7 +10742,7 @@ int main(void) {
         API->set_param(inst, "patch", "0"); run_blocks(20, 0);
         int v_start = osc_vol();
         to_edit_mode();
-        /* Edit Mode: + / − で 1dB ずつ。範囲 -16〜+6 */
+        /* Edit Mode: + / − で 1dB ずつ。範囲 -16〜+9 (v1.13.1) */
         press(55); press(55); int v2 = osc_vol();
         for (int i = 0; i < 10; i++) press(55);
         int vmax = osc_vol();
@@ -10766,7 +10784,7 @@ int main(void) {
         printf("      osc vol: start %d, ++ -> %d, max %d, min %d, held 1s from min -> %d; knob touched %d -> %d; Morph (no touch) -> %d (still Morph %d); "
                "Common closes only %d, System Settings closes only %d, Looper Settings closes only %d, help scrolls %d, Shift %d -> %d, Patch Mode %d -> %d (%d)\n",
                v_start, v2, vmax, vmin, vheld, before_touch, after_touch, morph_vol, still_morph, common_closed, sys_closed, lp_closed, help_ok, vsh0, vsh1, vp0, vp1, in_pm);
-        CHECK(v_start == 0 && v2 == 2 && vmax == 6 && vmin == -16, "osc vol: + / - move 1dB, from 0dB, limited to -16..+6dB (v1.9.38)");
+        CHECK(v_start == 0 && v2 == 2 && vmax == 9 && vmin == -16, "osc vol: + / - move 1dB, from 0dB, limited to -16..+9dB (v1.9.38, upper limit raised in v1.13.1)");
         CHECK(vheld >= -7 && vheld <= -3, "osc vol: holding repeats after 0.4s at the knob +/- pace");
         CHECK(after_touch == before_touch && morph_vol == before_touch - 1 && still_morph, "osc vol: with a knob touched +/- still steps the parameter; without, it changes the OSC volume in Morph Edit");
         CHECK(common_closed && sys_closed && lp_closed && help_ok, "osc vol: Common / System Settings / Looper Settings only close, the manual scrolls; the volume stays");
@@ -10804,11 +10822,14 @@ int main(void) {
             API->destroy_instance(inst); inst = 0;
             return act ? 10 * log10(e + 1e-9) : -999;
         }
-        double o0 = meas(0, 0, "0.3"), om6 = meas(-6, 0, "0.3"), om16 = meas(-16, 0, "0.3"), op6 = meas(6, 0, "0.3");
+        double o0 = meas(0, 0, "0.3"), om6 = meas(-6, 0, "0.3"), om16 = meas(-16, 0, "0.3"), op6 = meas(6, 0, "0.3"), op9 = meas(9, 0, "0.3");
         double x0 = meas(0, 1000, "0"), xm16 = meas(-16, 1000, "0"), xp6 = meas(6, 1000, "0");
         printf("      osc vol audio (DubSiren -> Filter): -6 / -16 / +6dB -> %+.2f / %+.2f / %+.2f dB vs 0dB; external input through the OSC row at -16 / +6dB: %+.2f / %+.2f dB\n",
                om6 - o0, om16 - o0, op6 - o0, xm16 - x0, xp6 - x0);
         CHECK(fabs(om6 - o0 + 6) < 0.1 && fabs(om16 - o0 + 16) < 0.1 && fabs(op6 - o0 - 6) < 0.1, "osc vol: the OSC's sound follows the offset exactly (-6 / -16 / +6dB)");
+        printf("      osc vol audio at +9dB: %+.2f dB vs 0dB\n", op9 - o0);
+        /* +9dB ではこの信号のピークが出力のクリップ (-1 dBFS から丸める) に掛かり始めるので、rms は 9dB より少し小さい (実測 +8.81dB) */
+        CHECK(op9 - o0 > 8.6 && op9 - o0 < 9.05, "osc vol: +9dB is reachable (v1.13.1; the output clipper takes off about 0.2dB on this signal)");
         CHECK(o0 > -900 && x0 > -900 && fabs(xm16 - x0) < 0.01 && fabs(xp6 - x0) < 0.01, "osc vol: the external input passing through the OSC row is not affected");
     }
 
@@ -13681,6 +13702,182 @@ int main(void) {
         API->destroy_instance(inst); inst = 0;
         #undef STB
         #undef LONGPRESS
+    }
+
+    /* ---- v1.13.2: Roll の Rate をどう変えても、格子はゲートの頭 (トリガーオン) が基準 (ユーザー指定) ----
+     * 1/16 で押さえる → 途中で 1/8D や 1/4 にする → 1/16 に戻す。戻した後の発音位置は、変えなかった場合と完全に同じ。
+     * 変えている間 (1/8D = 3 ステップ) も、頭から 3 ステップごとの位置で鳴る */
+    {
+        #define SWUNG(t, sw) ({ double _r = (sw) / 0.5, _p = floor((t) / 2) * 2, _f = (t) - _p; _f < _r ? _p + _f / _r : _p + 1 + (_f - _r) / (2 - _r); })
+        static int a_n;
+        void a_cap(void *ctx, uint8_t st, uint8_t d1, uint8_t d2) { (void)ctx; (void)d1; if ((st & 0xF0) == 0x90 && d2 > 0) a_n++; }
+        const double sw = 0.58, ss = 44100.0 * 60.0 / 120.0 / 4.0;
+        static float smp[20000]; for (int i = 0; i < 20000; i++) smp[i] = 0.5f;
+        static long hit[2][400]; int nh[2];
+        int ok_back = 1, ok_mid = 1, cases = 0; double worst_mid = 0;
+        for (int which = 0; which < 2; which++) for (int running = 0; running < 2; running++) for (int oi = 0; oi < 3; oi++) {
+            const subfx_class_t *c = subfx_find(which == 0 ? "euclidsampler" : "midinote");
+            int rate_idx = which == 0 ? 4 : 7;
+            /* 途中の Rate: 0 = 1/8D (3 ステップ)、1 = 1/4、2 = 1/8D → 1/4 → 1/32 と次々に */
+            float r16 = -1, r8d = -1, r4 = -1, r32 = -1;
+            { void *fx = c->create(44100); char v[32];
+              for (int i = 0; i <= 11; i++) { c->format_value(fx, rate_idx, i / 11.f, v, sizeof v);
+                  if (!strcmp(v, "1/16")) r16 = i / 11.f; if (!strcmp(v, "1/8D")) r8d = i / 11.f; if (!strcmp(v, "1/4")) r4 = i / 11.f; if (!strcmp(v, "1/32")) r32 = i / 11.f; }
+              c->destroy(fx); }
+            if (r16 < 0 || r8d < 0 || r4 < 0 || r32 < 0) { ok_back = 0; continue; }
+            double t0 = 1.37, t1 = t0 + 5.5, t2 = t1 + 13.3, tend = t2 + 12.0;
+            for (int vary = 0; vary < 2; vary++) {
+                void *fx = c->create(44100);
+                c->set_tempo(fx, 120.f); c->set_swing(fx, (float)sw);
+                if (which == 0) { dsm_install_test_sample(fx, smp, 10000); c->set_param(fx, 1, 0.5f); dsm_reset_trig_test(); }
+                else { c->set_midi_out(fx, a_cap, 0); c->set_param(fx, 3, 0.5f); }
+                c->set_param(fx, rate_idx, r16); c->set_seq_trig(fx, 0);
+                a_n = 0; nh[vary] = 0; long prev = 0; int gated = 0;
+                for (long cur = 0; cur * 16.0 / ss < tend; cur++) {
+                    double t = cur * 16.0 / ss;
+                    c->set_phase(fx, running ? fmod(SWUNG(t, sw), 16.0) : 0.0, running);
+                    if (!gated && t >= t0) { c->set_gate(fx, 1); gated = 1; }
+                    if (vary) {
+                        float r = r16;
+                        if (t >= t1 && t < t2) r = oi == 0 ? r8d : oi == 1 ? r4 : (t < t1 + 4.1 ? r8d : t < t1 + 9.2 ? r4 : r32);
+                        c->set_param(fx, rate_idx, r);
+                    }
+                    float L[16], R[16]; memset(L, 0, sizeof L); memset(R, 0, sizeof R);
+                    c->process(fx, L, R, 16);
+                    long cnt = which == 0 ? dsm_trig_count_test() : a_n;
+                    if (cnt > prev && nh[vary] < 400) hit[vary][nh[vary]++] = cur;
+                    prev = cnt;
+                }
+                if (which == 0) dsm_install_test_sample(fx, 0, 0);
+                c->destroy(fx);
+            }
+            /* 戻した後 (t2 + 1 ステップ以降): 変えなかった場合と同じブロックで鳴る */
+            long from = (long)((t2 + 1.0) * ss / 16.0); int na = 0, nb = 0, same = 1;
+            long A[200], Bv[200];
+            for (int i = 0; i < nh[0]; i++) if (hit[0][i] >= from && na < 200) A[na++] = hit[0][i];
+            for (int i = 0; i < nh[1]; i++) if (hit[1][i] >= from && nb < 200) Bv[nb++] = hit[1][i];
+            if (na != nb || na < 9) same = 0; else for (int i = 0; i < na; i++) if (A[i] != Bv[i]) same = 0;
+            if (!same) ok_back = 0;
+            /* 1/8D の間 (停止中 = スイングなし): 頭から 3 ステップごとの位置 */
+            if (oi == 0 && !running) {
+                for (int i = 0; i < nh[1]; i++) { double t = hit[1][i] * 16.0 / ss; if (t > t1 + 0.2 && t < t2 - 0.2) {
+                    double q = (t - t0) / 3.0, e = fabs(q - floor(q + 0.5)) * 3.0; if (e > worst_mid) worst_mid = e; if (e > 0.02) ok_mid = 0; } }
+            }
+            cases++;
+            if (!same) printf("      rhythm anchor: %s %s case %d: %d hits vs %d in the control after returning\n", which == 0 ? "Sampler" : "MIDI Note", running ? "running" : "stopped", oi, nb, na);
+        }
+        printf("      rhythm anchor: %d cases (Sampler / MIDI Note x stopped / running x 1/8D, 1/4, 1/8D->1/4->1/32); while at 1/8D the hits are within %.4f steps of head + 3n\n", cases, worst_mid);
+        CHECK(ok_back && cases == 12, "rhythm: after changing Roll Rate and coming back, the hits fall exactly where they would have without the change (grid anchored to the gate head, v1.13.2)");
+        CHECK(ok_mid, "rhythm: while the Rate is different, the hits sit on the new grid counted from the gate head (1/8D = head + 3n steps)");
+        #undef SWUNG
+    }
+
+    /* ---- v1.13.2: Delete + STEP。Rec が消えている間はその番号の Sequence を丸ごと消す。Rec が点いている間は今までどおりそのステップのゲートだけ ---- */
+    {
+        char b[4096];
+        if (system("rm -rf ./v1132 && mkdir -p ./v1132") != 0) { }
+        inst = API->create_instance("./v1132", "{}");
+        API->set_param(inst, "seq_follow_host", "0"); API->set_param(inst, "jog_click_cc", "3");
+        API->get_param(inst, "status", b, sizeof(b));
+        if (!strstr(b, "\"patch_mode\":1")) { midi3(0xB0, 50, 127, 0); midi3(0xB0, 50, 0, 0); run_blocks(2, 0); }
+        int lit_at(int i) { API->get_param(inst, "steps", b, sizeof(b)); const char *p = b; for (int k = 0; k < i; k++) { p = strchr(p, ','); if (!p) return -1; p++; } return atoi(p) != 0; }
+        void put(int step, int r, int cl) { midi3(0xB0, 16 + step, 127, 0); midi3(0x90, pad(r, cl), 100, 0); midi3(0x80, pad(r, cl), 0, 0); midi3(0xB0, 16 + step, 0, 0); }
+        void sel(int q) { midi3(0xB0, 49, 127, 0); midi3(0xB0, 16 + q, 127, 0); midi3(0xB0, 16 + q, 0, 0); midi3(0xB0, 49, 0, 0); }
+        void del_step(int st) { midi3(0xB0, 119, 127, 0); midi3(0xB0, 16 + st, 127, 0); midi3(0xB0, 16 + st, 0, 0); midi3(0xB0, 119, 0, 0); run_blocks(2, 0); }
+        rec_on();
+        put(2, 1, 1); put(7, 1, 2);            /* Sequence 1: ステップ 3 と 8 */
+        sel(3); put(5, 1, 3); put(9, 1, 4);    /* Sequence 4: ステップ 6 と 10 */
+        sel(0);
+        int g2 = lit_at(2), g7 = lit_at(7);
+        /* Rec 点灯: Delete + STEP 8 → そのゲートだけ消える */
+        del_step(7);
+        int g2b = lit_at(2), g7b = lit_at(7);
+        CHECK(g2 == 1 && g7 == 1 && g2b == 1 && g7b == 0, "delete+step: with Rec on it still removes only that step's gate");
+        rec_off();
+        /* Rec 消灯 (STEP = Sequence の選択): 1 と 4 が使用中 */
+        int u0 = lit_at(0), u3 = lit_at(3), u5 = lit_at(5);
+        del_step(3);
+        int u0b = lit_at(0), u3b = lit_at(3);
+        printf("      delete+step: Sequence 1 / 4 / 6 in use before %d / %d / %d, after Delete + STEP 4: %d / %d\n", u0, u3, u5, u0b, u3b);
+        CHECK(u0 == 1 && u3 == 1 && u5 == 0 && u0b == 1 && u3b == 0, "delete+step: with Rec off it clears the whole Sequence of that STEP and leaves the others (v1.13.2)");
+        /* 保存されている: 起動し直しても消えたまま、Sequence 1 は残る */
+        API->destroy_instance(inst);
+        inst = API->create_instance("./v1132", "{}"); API->set_param(inst, "seq_follow_host", "0");
+        API->get_param(inst, "status", b, sizeof(b));
+        if (!strstr(b, "\"patch_mode\":1")) { midi3(0xB0, 50, 127, 0); midi3(0xB0, 50, 0, 0); run_blocks(2, 0); }
+        int r0 = lit_at(0), r3 = lit_at(3);
+        CHECK(r0 == 1 && r3 == 0, "delete+step: the cleared Sequence stays cleared after a restart (saved at once)");
+        /* 再生中の Sequence も消せる (再生は続く) */
+        midi3(0xB0, 85, 127, 0); run_blocks(20, 0);
+        API->get_param(inst, "status", b, sizeof(b)); int running1 = strstr(b, "\"seq_run\":1") != 0, recoff = strstr(b, "\"seq_rec\":0") != 0;
+        del_step(0); run_blocks(20, 0);
+        API->get_param(inst, "status", b, sizeof(b)); int running2 = strstr(b, "\"seq_run\":1") != 0;
+        midi3(0xB0, 85, 127, 0); run_blocks(5, 0);
+        int r0c = lit_at(0);
+        CHECK(running1 && recoff && running2 && r0c == 0, "delete+step: the playing Sequence can be cleared too, and playback goes on");
+        API->destroy_instance(inst); inst = 0;
+    }
+
+    /* ---- v1.13.3: 再生中の Step Rec で、再生位置のステップに入っているパッチのパッドを 50ms 周期で点滅 (ユーザー指定) ---- */
+    {
+        char b[4096];
+        if (system("rm -rf ./v1133 && mkdir -p ./v1133") != 0) { }
+        inst = API->create_instance("./v1133", "{}");
+        API->set_param(inst, "seq_follow_host", "0"); API->set_param(inst, "jog_click_cc", "3");
+        API->set_param(inst, "bpm_auto", "0"); API->set_param(inst, "bpm", "60");     /* 1 ステップ = 250ms */
+        API->get_param(inst, "status", b, sizeof(b));
+        if (!strstr(b, "\"patch_mode\":1")) { midi3(0xB0, 50, 127, 0); midi3(0xB0, 50, 0, 0); run_blocks(2, 0); }
+        int led_of(int patch) { API->get_param(inst, "leds", b, sizeof(b)); int idx = (3 - patch / 8) * 8 + patch % 8; const char *p = b; int v = 0;
+            for (int i = 0; i <= idx; i++) { v = atoi(p); const char *n = strchr(p, ','); if (!n) break; p = n + 1; } return v; }
+        int jint(const char *k) { API->get_param(inst, "status", b, sizeof(b)); const char *q = strstr(b, k); return q ? atoi(q + strlen(k)) : -99; }
+        rec_on();
+        /* ステップ 1〜4 に patch 9 (2 段目の 2 個目)、ステップ 9〜12 は空 */
+        midi3(0xB0, 16, 127, 0); midi3(0x90, pad(1, 1), 100, 0); midi3(0x80, pad(1, 1), 0, 0); midi3(0xB0, 16 + 3, 127, 0); midi3(0xB0, 16 + 3, 0, 0); midi3(0xB0, 16, 0, 0);
+        /* 別のパッチ (patch 20) を選んでおく: 選択中の点滅とは別のパッドで確かめる */
+        midi3(0x90, pad(2, 4), 100, 0); midi3(0x80, pad(2, 4), 0, 0); run_blocks(5, 0);
+        midi3(0xB0, 85, 127, 0); run_blocks(2, 0);            /* Play (Rec 点灯のまま = Step Rec) */
+        int steprec = jint("\"seq_run\":") == 1 && jint("\"seq_rec\":") == 1 && jint("\"punch_rec\":") == 0;
+        /* ゲートの間 (ステップ 1〜4 = 1 秒): 1 ブロック (2.9ms) ごとに見て、点灯 / 消灯の切り替わりの間隔を測る */
+        int toggles = 0, prev = -1, run = 0, min_run = 9999, max_run = 0, in_gate_blocks = 0;
+        for (int i = 0; i < 300; i++) {
+            run_blocks(1, 0);
+            if (jint("\"seq_step\":") > 3) break;
+            int v = led_of(9) != 0; in_gate_blocks++;
+            if (prev >= 0 && v != prev) { if (toggles > 0) { if (run < min_run) min_run = run; if (run > max_run) max_run = run; } toggles++; run = 0; }
+            run++; prev = v;
+        }
+        double ms_min = min_run * 128 / 44.1, ms_max = max_run * 128 / 44.1;
+        /* ゲートが無い間 (ステップ 9〜12): patch 9 はふつうに点いたまま */
+        while (jint("\"seq_step\":") < 8) run_blocks(1, 0);
+        /* (このパッチは空なので、ふだんは消灯。速い点滅のときだけ白で光る) */
+        int steady = 1, seen = 0, pv = -1;
+        for (int i = 0; i < 200 && jint("\"seq_step\":") < 12; i++) { run_blocks(1, 0); seen++; int v = led_of(9) != 0; if (pv >= 0 && v != pv) steady = 0; pv = v; }
+        printf("      step rec fast blink: %d toggles in %d blocks of the gate, on/off spans %.1f..%.1f ms (25ms each); steady in %d blocks without a gate\n", toggles, in_gate_blocks, ms_min, ms_max, seen);
+        CHECK(steprec && toggles >= 30 && ms_min > 20.0 && ms_max < 30.0, "step rec: the pad of the patch at the playing step blinks every 25ms (50ms cycle) for the whole gate (v1.13.3)");
+        CHECK(steady && seen > 50, "step rec: with no gate at the playing step the pad does not blink");
+        /* Rec を消す (再生は続く): v1.13.5 からは同じように速く点滅する (ユーザー指定。v1.13.3 / 4 はしなかった) */
+        rec_off();
+        while (jint("\"seq_step\":") != 0) run_blocks(1, 0);
+        int tg2 = 0; prev = -1;
+        for (int i = 0; i < 250 && jint("\"seq_step\":") <= 3; i++) { run_blocks(1, 0); int v = led_of(9) != 0; if (prev >= 0 && v != prev) tg2++; prev = v; }
+        printf("      step rec fast blink: with Rec off, %d toggles during the same gate\n", tg2);
+        CHECK(jint("\"seq_run\":") == 1 && jint("\"seq_rec\":") == 0 && tg2 >= 26, "playback with Rec off: the pad of the patch at the playing step blinks fast too (v1.13.5)");
+        midi3(0xB0, 85, 127, 0); run_blocks(5, 0);
+        API->destroy_instance(inst); inst = 0;
+    }
+
+    /* ---- v1.13.7: 起動時の BPM は 140 (ユーザー指定。それまでは 120)。Line In の既定 On は上の linein のテストで確認済み ---- */
+    {
+        char b[4096];
+        fxm_default_bpm_set_test(140.f);
+        if (system("rm -rf ./v1137 && mkdir -p ./v1137") != 0) { }
+        inst = API->create_instance("./v1137", "{}");
+        API->get_param(inst, "status", b, sizeof(b));
+        double bpm0 = 0; { const char *q = strstr(b, "\"bpm\":"); if (q) bpm0 = atof(q + 6); }
+        printf("      defaults on a fresh start: bpm %.1f\n", bpm0);
+        CHECK(fabs(bpm0 - 140.0) < 0.05, "defaults: a fresh start runs at 140 BPM (v1.13.7)");
+        API->destroy_instance(inst); inst = 0;
+        fxm_default_bpm_set_test(120.f);
     }
 
     printf("\n%d tests, %d failures\n", tests, fails);

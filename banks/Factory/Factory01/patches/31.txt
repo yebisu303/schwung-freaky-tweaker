@@ -6,7 +6,7 @@ color 255 255 255
 row 0
   fx roll
   range 0 7
-  focus 0.759292
+  focus 0.770099
   p rate 0.194805 0.181818
   p trigger 1.000000 1.000000
   p mix 1.000000 1.000000

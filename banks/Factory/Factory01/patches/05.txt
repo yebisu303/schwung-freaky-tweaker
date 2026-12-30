@@ -14,8 +14,8 @@ row 0
   p out_gain 0.500000 0.500000
   c bend_time 0.655858
   p bend_time 0.655858 0.655858
-  c bend_fall 0.010000
-  p bend_fall 0.010000 0.010000
+  c bend_fall 0.102569
+  p bend_fall 0.102569 0.102569
 row 1
   fx delay_ins
   range 0 7

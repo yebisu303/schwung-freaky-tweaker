@@ -29,6 +29,7 @@ void fxm_leds_init(fxm_leds_t *l, const host_api_v1_t *host) {
     memset(l, 0, sizeof(*l));
     l->host = host;
     l->blink_pad = -1;
+    l->fast_pad = -1;
     memset(l->desired, fxm_led_off, sizeof(l->desired));
 }
 
@@ -209,6 +210,19 @@ void fxm_leds_tick(fxm_leds_t *l, int frames, int sample_rate) {
             l->out[l->blink_pad] = on ? l->blink_color : fxm_led_off;
         }
     }
+    /* 速い点滅 (v1.13.3): 25ms ごとに点灯 / 消灯 = 1 周 50ms。ふつうの点滅と同じパッドなら、こちらを優先 */
+    if (l->fast_pad >= 0 && l->fast_pad < FXM_N_PADS) {
+        uint32_t half = (uint32_t)(0.025f * (float)sample_rate);
+        if (half < 1) half = 1;
+        l->out[l->fast_pad] = (((l->frame_count / half) & 1) == 0) ? l->fast_color : fxm_led_off;
+    }
+}
+
+void fxm_leds_set_fast(fxm_leds_t *l, const fxm_patch_t *patches, int n_patches, int patch) {
+    if (patch < 0 || patch >= n_patches || patch >= FXM_N_PADS) { l->fast_pad = -1; return; }
+    l->fast_pad = fxm_pad_index(patch / 8, patch % 8);
+    /* 未変更のパッチでも見えるよう白を使う (Audition と同じ) */
+    l->fast_color = patches[patch].modified ? fxm_rgb_to_palette(patches[patch].col_r, patches[patch].col_g, patches[patch].col_b) : fxm_led_white;
 }
 
 /* Audition 中のパッチマップ。
@@ -225,7 +239,7 @@ void fxm_leds_render_patchmap_audition(fxm_leds_t *l, const fxm_patch_t *patches
      * 通常の点滅(約250ms)よりかなり速くしている。 */
     int half = (int)(0.025f * (float)sr);
     if (half < 1) half = 1;
-    int fast_on = ((l->frame_count / half) & 1) == 0;
+    (void)half;   /* v1.13.3 までは描き直しのときにだけ点灯 / 消灯を決めていたので、実際の周期はステップの進みに左右されていた */
 
     /* 点滅させるのは「今の走行位置で鳴っているパッチ」だけ。
      * シーケンス全体を点滅させると、どこを再生中か分からない。 */
@@ -239,7 +253,7 @@ void fxm_leds_render_patchmap_audition(fxm_leds_t *l, const fxm_patch_t *patches
         if (i < n_patches && i == active) {
             /* 走行位置のパッチ: 速い点滅。未変更でも見えるよう白を使う */
             uint8_t c = patches[i].modified ? color : fxm_led_white;
-            color = fast_on ? c : fxm_led_off;
+            color = c;      /* v1.13.4: 点灯 / 消灯は fxm_leds_tick が 25ms ごとに決める (fxm_leds_set_fast)。ここでは色だけ */
         }
         l->desired[idx] = color;
     }

@@ -84,7 +84,7 @@ typedef char fxm_slots_cover_params[(FXM_N_SLOTS >= SFX_MAX_PARAMS) ? 1 : -1];
 #define CC_DOWN       54      /* constants.mjs: MoveDown — OSC 音量 -1dB (v1.9.38) / ノブに触れながら値を 1 段 / ヘルプ中は下スクロール */
 #define CC_UP         55      /* constants.mjs: MoveUp — OSC 音量 +1dB (v1.9.38) / ノブに触れながら値を 1 段 / ヘルプ中は上スクロール */
 #define OSC_VOL_MIN_DB (-16)
-#define OSC_VOL_MAX_DB 6
+#define OSC_VOL_MAX_DB 9      /* v1.13.1: +6 → +9 (ユーザー指定) */
 #define HELP_STEP_JOG 8       /* メインエンコーダ1ノッチのスクロール量 */
 #define HELP_STEP_KNOB 1      /* K1〜7 1ノッチのスクロール量 (加速は別途)。2だと速すぎた */
 #define HELP_STEP_BTN 8       /* Up/Down 1回ぶん */
@@ -346,7 +346,7 @@ typedef struct {
      * auto に切り替えた瞬間から値が出るようにする(処理は軽量)。 */
     fxm_autobpm_t autobpm;
     int bpm_auto;          /* 1 = auto モード */
-    /* OSC (Sound Generator) の音量オフセット (v1.9.38、ユーザー仕様)。+ / − で 1dB ずつ、-16〜+6dB。
+    /* OSC (Sound Generator) の音量オフセット (v1.9.38、ユーザー仕様)。+ / − で 1dB ずつ、-16〜+9dB (v1.13.1 で上限を +6 → +9)。
      * モジュール全体で 1 つ、全パッチの OSC 行の「OSC が作る音」だけに掛ける。保存しない (起動のたびに 0dB) */
     int   osc_vol_db;
     int   osc_vol_seq;       /* 変えるたびに +1 (ui.js がこれを見て 1 秒だけ表示する) */
@@ -386,6 +386,7 @@ typedef struct {
     /* 停止中に STEP を押している間だけ走らせる一時再生。
      * 離したら即停止し、次に押すとまたステップ1から。 */
     int step_audition;
+    int led_fast_patch;      /* 速く点滅させているパッチ (-1 = なし。v1.13.3) */
     int audition_return;   /* Audition前に選んでいたパッチ (終了時に戻す) */
     /* 停止中の Step Rec で STEP を押さえている間の試聴 (v1.9.47、ユーザー指定 1-B)。
      * そのステップのパッチを、そのステップのロック値で鳴らす。離すと元へ戻す */
@@ -1680,6 +1681,19 @@ static void handle_step_cc(fxm_t *m, int step, int value) {
                 seq_clear_gate(seq_current(m), step);
                 m->seq_dirty = 1;
                 m->leds_dirty = 1;
+            } else {
+                /* v1.13.2 (ユーザー指定): Rec が消えている間 (STEP = Sequence の選択) は、その番号の Sequence を丸ごと空にする。
+                 * ゲートもオートメーションもロックも消す。確認なしで即座に消し、すぐ保存する。再生中の Sequence でも消せる (再生は続く) */
+                seq_pattern_t *p = &m->seq.pat[step];
+                for (int i = 0; i < SEQ_STEPS; i++) {
+                    seq_clear_gate(p, i);
+                    seq_step_clear_amt(&p->steps[i]);
+                    seq_step_clear_lock(&p->steps[i]);
+                }
+                if (step == m->seq_index || step == m->seq_oneshot) m->amt_rec = 0;
+                m->leds_dirty = 1;
+                seq_store_save(&m->seq);
+                m->seq_dirty = 0;
             }
             m->step_acted[step] = 1;   /* 離したときの単発削除も抑止する */
             return;
@@ -2770,6 +2784,9 @@ static const host_api_v1_t *g_host;
  * v1.9.51 までに書いたテストは <module_dir>/patches/NN.txt を直接読み書きするので、それらはこの形で動かす */
 static int g_bank_flat_test = 0;
 void fxm_bank_set_flat_test(int on) { g_bank_flat_test = on ? 1 : 0; }
+/* 起動時の内部 BPM。v1.13.7 で 120 → 140 (ユーザー指定)。テストは 120 を前提にした実測が多いので、テストだけ差し替えられるようにしてある */
+static float g_default_bpm = 140.f;
+void fxm_default_bpm_set_test(float bpm) { g_default_bpm = bpm; }
 
 /* 起動時にどのバンクを開くかを決める (SPEC §2)。UI スレッド (create) から。
  * 戻り値 1 = settings.txt の記録と違うバンクになった (呼び出し側が、設定を読み込んだ後で書き直す) */
@@ -3489,6 +3506,7 @@ static void *fxm_create(const char *module_dir, const char *config_json) {
     sfx_set_module_dir(m->module_dir);   /* Sampler のファクトリーサンプル (<module_dir>/samples) 用 (v1.9.28) */
 
     fxm_clock_init(&m->clk, m->sr);
+    fxm_clock_set_internal_bpm(&m->clk, g_default_bpm);      /* 既定 140 BPM (v1.13.7) */
     fxm_leds_init(&m->leds, m->host);
     /* 【v1.9.32 で修正】入力履歴は FX を確保する (prepare_patch_pool / prepare_sequence_pool) より「前」に作る。
      * FX は確保した瞬間に set_history で履歴の長さを覚える (TapeStop / Reverse / Roll)。v1.9.31 までは
@@ -3554,6 +3572,7 @@ static void *fxm_create(const char *module_dir, const char *config_json) {
     m->prev_seq_step = -1;
     m->rec_start_step = -1;
     m->step_audition = -1;
+    m->led_fast_patch = -1;
     m->audition_return = -1;
     m->aud_stack_n = 0;
     m->pv_step = -1; m->pv_patch = -1; m->pv_ret_patch = -1; m->pv_ret_active = 0;
@@ -5921,7 +5940,19 @@ static void fxm_process_block(void *inst, int16_t *io, int frames) {
     if (m->view_mode == VIEW_LOUDNESS) view_loud_feed(&m->view, mixL, mixR, frames);
 
     /* LEDs */
+    /* v1.13.3 (ユーザー指定): 再生中 (v1.13.3 は Step Rec = Rec 点灯だけ、v1.13.5 から Rec 消灯も) に、再生位置のステップに入っているパッチのパッドを 50ms 周期で速く点滅させる。
+     * ゲートが続いている間ずっと。パッドにパッチを並べる表示 (Patch Mode / Session 押下中) のときだけ */
+    {
+        int want = -1;
+        /* v1.13.4: Audition (停止中に STEP を押さえて試聴) の速い点滅も同じ仕組みにした */
+        /* v1.13.5 (ユーザー指定): Rec が消えている再生中も同じ。Punch-In Rec だけは対象外 */
+        if (((m->seq_running && !m->punch_rec) || m->step_audition >= 0) && (m->session_held || m->patch_mode) && m->fxsel_row < 0 &&
+            !(m->sys_menu && m->name_active))
+            want = seq_patch_at(seq_current(m), m->seq_step);
+        if (want != m->led_fast_patch) { m->led_fast_patch = want; m->leds_dirty = 1; }
+    }
     if (m->leds_dirty) {
+        m->leds.fast_pad = -1;
         /* 命名画面の間はパッドをキーとして光らせる (Phase 4) */
         if (m->sys_menu && m->name_active) {
             name_render_leds(m);
@@ -5942,6 +5973,7 @@ static void fxm_process_block(void *inst, int16_t *io, int frames) {
                 fxm_leds_render_patchmap_audition(&m->leds, m->store.patches,
                                                   FXM_N_PATCHES, seq_current(m),
                                                   m->sr, m->seq_step);
+                fxm_leds_set_fast(&m->leds, m->store.patches, FXM_N_PATCHES, m->led_fast_patch);
             } else {
                 /* 走行中は「表示対象のパッチ」を点滅させる。
                  * それが今鳴っているかどうかで見え方を変える:
@@ -5956,6 +5988,7 @@ static void fxm_process_block(void *inst, int16_t *io, int frames) {
                     active = m->patch_active;
                 }
                 fxm_leds_render_patchmap(&m->leds, m->store.patches, FXM_N_PATCHES, blink, active);
+                fxm_leds_set_fast(&m->leds, m->store.patches, FXM_N_PATCHES, m->led_fast_patch);
             }
         } else {
             fxm_leds_render(&m->leds, edit_target(m),

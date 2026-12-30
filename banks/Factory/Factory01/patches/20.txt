@@ -20,7 +20,7 @@ row 0
 row 1
   fx euclidsampler
   range 0 7
-  c sample 0.800000
+  c sample 0.187500
   file sample factory/RIDE_1.wav
   c mode 0.457430
   p mode 0.457430 0.457430

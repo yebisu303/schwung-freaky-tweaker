@@ -54,7 +54,7 @@ const LED_REFRESH_MS = 3000;
  * draw_image が使えない/画像が無い環境では自動的に飛ばす。 */
 const SPLASH_MS = 2000;
 /* module.json の version と揃えること (JS から module.json は読めないため) */
-const MODULE_VERSION = "1.12.4";
+const MODULE_VERSION = "1.13.7";
 const SPLASH_PATH = "/data/UserData/schwung/modules/overtake/freakytweaker/img/splash.png";
 let splashUntil = 0;
 let splashDead = false;
@@ -570,6 +570,9 @@ function poll() {
  * 波形 / オシロスコープ / スペクトラムを出す。データは DSP の get_param("view") を status と同じ間隔 (FX_LIST_POLL_MS) で読む。
  * 1 文字 = 1 値 ('0' + 値)、先頭 1 文字が種類 (W / O / S)。Normal のとき status に view は無い */
 const VIEW_TOP = 25, VIEW_H = 39, VIEW_W = 128;
+/* Looper の Mix ゲージ (y=57〜63) を出している間は、View を y=25〜55 の 31 行に縮める (y=56 は空き) */
+const VIEW_H_LOOP = 31;
+let viewRows = VIEW_H;
 let viewRaw = "";
 function viewShown() {
     return !!(status && (status.view | 0) && (status.patch_mode || status.shift) &&
@@ -621,7 +624,7 @@ function viewRimRadii(flags) {
     }
 }
 function drawViewInverted(tops, bots, clipTop, flags) {
-    const yMin = clipTop ? 1 : 0, yMax = VIEW_H - 1;
+    const yMin = clipTop ? 1 : 0, yMax = viewRows - 1;
     if (flags) viewRimRadii(flags);
     for (let x = 0; x < VIEW_W; x++) {
         const rad = flags ? viewRad[x] : 3;
@@ -696,24 +699,28 @@ function loudText(v10, none) {
     const a = Math.abs(v10);
     return (v10 < 0 ? "-" : "") + Math.floor(a / 10) + "." + (a % 10);
 }
-function drawLoudness() {
+function drawLoudness(loopOn) {
+    /* fh = 枠の高さ、ly = 名前の y、dy = 数字の y、de = 点線の終わり、my = メーター (縦線) の y、lh = 縦線の高さ、bo / bh = バーの位置 (my から) と高さ。
+     * Looper の Mix ゲージを出している間 (v1.13.0、ユーザーが案 3 を選択): 枠は y=26〜55、名前 y=28、数字 y=36〜49、メーターは y=51〜53 の 3 ドット (縦線も同じ高さ) */
+    const G = loopOn ? { fh: 30, ly: 28, dy: 36, de: 50, my: 51, lh: 3, bo: 0, bh: 3 } : { fh: 38, ly: 28, dy: 37, de: 52, my: 54, lh: 8, bo: 1, bh: 6 };
     const parts = viewRaw.slice(1).split(",");
     const st = parseInt(parts[0], 10), ig = parseInt(parts[1], 10);
     const tw = (t) => (typeof text_width === "function") ? text_width(t) - 1 : t.length * 6 - 1;
     /* レイアウト (v1.12.2、ユーザー指定): エリア全体を 1 ドットの白枠で囲み、その中に名前・数字・メーターを置く。
      * 枠は y=26〜63 (Behaviour の行が白黒反転のときに箱 (y=16〜24) と接しないよう、y=25 は常に空ける) */
-    draw_rect(0, 26, 128, 38, 1);
+    draw_rect(0, 26, 128, G.fh, 1);
     /* 左 = x 1〜63、右 = x 65〜126。仕切りの点線は x=64 */
     const halves = [[1, 63, "Short-term", loudText(isNaN(st) ? LOUD_NONE : st, "-inf")], [65, 62, "Integrated", loudText(isNaN(ig) ? LOUD_NONE : ig, "---")]];
     for (const [x0, w, label, val] of halves) {
-        print(x0 + ((w - tw(label)) >> 1), 28, label, 1);
-        bigText(x0 + ((w - bigTextWidth(val)) >> 1), 37, val);
+        if (G.ly >= 0) print(x0 + ((w - tw(label)) >> 1), G.ly, label, 1);
+        bigText(x0 + ((w - bigTextWidth(val)) >> 1), G.dy, val);
     }
-    for (let y = 28; y < 52; y += 2) fill_rect(64, y, 1, 1, 1);
+    for (let y = 28; y < G.de; y += 2) fill_rect(64, y, 1, 1, 1);
+    if (G.my < 0) return;
     /* メーター (枠なし): x=3〜125 の 123 ドットが -36〜0 LUFS (v1.12.4 で範囲を -60〜0 から狭め、左端を 1 ドット空けた。ユーザー指定)。バーは y=55〜60 (6 ドット。v1.12.3 で 8 → 6)、長さ = Short-term。
      * Integrated までは白で塗り、Integrated より上の部分は白黒が交互の網掛け (Integrated が無い間は全部白)。
      * Integrated の位置には y=54〜61 (8 ドット) の縦線を立て、その左右 1 ドットは黒で抜く (v1.12.3、ユーザー指定) */
-    const MX = 3, MW = 123, MY = 55, MH = 6, LY = 54, LH = 8;
+    const MX = 3, MW = 123, MY = G.my + G.bo, MH = G.bh, LY = G.my, LH = G.lh;
     const pos = (v10) => { const f = (v10 / 10 - LOUD_METER_MIN) / (0 - LOUD_METER_MIN); return Math.round(MW * Math.max(0, Math.min(1, f))); };
     const bw = (isNaN(st) || st <= LOUD_NONE) ? 0 : pos(st);
     const hasInt = !isNaN(ig) && ig > LOUD_NONE;
@@ -728,10 +735,14 @@ function drawLoudness() {
     }
 }
 const viewTops = new Array(VIEW_W).fill(0), viewBots = new Array(VIEW_W).fill(0), viewFlags = new Array(VIEW_W).fill(0);
-function drawView(clipTop) {
+function drawView(clipTop, loopOn) {
     const v = viewRaw, k = v.charAt(0);
-    if (k === "L") { drawLoudness(); return; }      /* パッドが ON でも Punch-In でも同じ表示 (ユーザー指定) */
+    viewRows = loopOn ? VIEW_H_LOOP : VIEW_H;
+    if (k === "L") { drawLoudness(loopOn); return; }      /* パッドが ON でも Punch-In でも同じ表示 (ユーザー指定) */
     const at = (i) => v.charCodeAt(i) - 48;
+    /* DSP は 39 行ぶんの座標で送ってくる。縮めるときは比例で詰める (位置は 0〜viewRows-1、Spectrum の高さは 0〜viewRows) */
+    const sy = (y) => (viewRows === VIEW_H) ? y : Math.round(y * (viewRows - 1) / (VIEW_H - 1));
+    const sh = (h) => (viewRows === VIEW_H || h <= 0) ? h : Math.max(1, Math.round(h * viewRows / VIEW_H));
     const inverted = !!(status && status.patch_active);
     const vline = (x, y, h) => {
         if (clipTop && y <= VIEW_TOP) { h -= (VIEW_TOP + 1 - y); y = VIEW_TOP + 1; }
@@ -743,7 +754,7 @@ function drawView(clipTop) {
         let any = false;
         const hasFlags = v.length >= 1 + 3 * VIEW_W;
         for (let x = 0; x < VIEW_W; x++) {
-            viewTops[x] = at(1 + 2 * x); viewBots[x] = at(2 + 2 * x);
+            viewTops[x] = sy(at(1 + 2 * x)); viewBots[x] = sy(at(2 + 2 * x));
             viewFlags[x] = hasFlags ? at(1 + 2 * VIEW_W + x) : 0;
             if (viewFlags[x]) any = true;
         }
@@ -751,23 +762,23 @@ function drawView(clipTop) {
         for (let x = 0; x < VIEW_W; x++) vline(x, VIEW_TOP + viewTops[x], viewBots[x] - viewTops[x] + 1);
     } else if (k === "O" && v.length >= 1 + VIEW_W) {
         /* オシロスコープ: 隣の点との間を縦線でつなぐ */
-        let py = at(1);
+        let py = sy(at(1));
         if (inverted) {
-            for (let x = 0; x < VIEW_W; x++) { const y = at(1 + x); viewTops[x] = Math.min(py, y); viewBots[x] = Math.max(py, y); py = y; }
+            for (let x = 0; x < VIEW_W; x++) { const y = sy(at(1 + x)); viewTops[x] = Math.min(py, y); viewBots[x] = Math.max(py, y); py = y; }
             drawViewInverted(viewTops, viewBots, clipTop, null);
             return;
         }
         for (let x = 0; x < VIEW_W; x++) {
-            const y = at(1 + x);
+            const y = sy(at(1 + x));
             const a = Math.min(py, y), b = Math.max(py, y);
             vline(x, VIEW_TOP + a, b - a + 1);
             py = y;
         }
     } else if (k === "S" && v.length >= 1 + 2 * VIEW_W) {
         /* スペクトラム: 下からのバーと、ピークホールドの点 */
-        const base = VIEW_TOP + VIEW_H;
+        const base = VIEW_TOP + viewRows;
         for (let x = 0; x < VIEW_W; x++) {
-            const h = at(1 + x), pk = at(1 + VIEW_W + x);
+            const h = sh(at(1 + x)), pk = sh(at(1 + VIEW_W + x));
             if (h > 0) vline(x, base - h, h);
             if (pk > 0 && pk > h) vline(x, base - pk, 1);
         }
@@ -1182,8 +1193,8 @@ const HELP_IMG = {
     fxsel:   [ { file: "help_fxsel_en.png",   h: 520 },  { file: "help_fxsel_ja.png",   h: 532 } ],
     morph:   [ { file: "help_morph_en.png",   h: 748 },  { file: "help_morph_ja.png",   h: 712 } ],
     common:  [ { file: "help_common_en.png",  h: 1984 }, { file: "help_common_ja.png",  h: 1840 } ],
-    patch:   [ { file: "help_patch_en.png",   h: 1840 }, { file: "help_patch_ja.png",   h: 1828 } ],
-    playing: [ { file: "help_playing_en.png", h: 1468 }, { file: "help_playing_ja.png", h: 1480 } ],
+    patch:   [ { file: "help_patch_en.png",   h: 1864 }, { file: "help_patch_ja.png",   h: 1852 } ],
+    playing: [ { file: "help_playing_en.png", h: 1516 }, { file: "help_playing_ja.png", h: 1528 } ],
     system:  [ { file: "help_system_en.png",  h: 1948 }, { file: "help_system_ja.png",  h: 1924 } ],   /* v1.10.0。v1.11.0 で Line-In Gate と View を追記 */
 };
 /* いまの表示言語 (status から。既定は日本語) */
@@ -1344,6 +1355,23 @@ function drawKnobAssign() {
     print(2, 56, "any button: close", 1);
 }
 
+/* Looper の Mix ゲージ (画面の一番下、y=57〜63) */
+function drawLoopMix() {
+    /* 左端に "Input"、右端に "Looper"。ゲージとの間隔は 1 ドット。
+     * 8等分の点線は Mix には意味がないので出さない。 */
+    /* 右のラベルは記録された長さも出す: "Looper(4bar)"。
+     * その幅を確保するため、左は "In" に縮める。 */
+    const right = "Looper(" + (status.loop_bars || 1) + "bar)";
+    const left = "In";
+    const lw = left.length * 6;
+    const rw = right.length * 6;
+    const gx = 2 + lw;                      /* ゲージ左端 */
+    const gw = 128 - 2 - rw - 3 - gx;       /* 右ラベルとは 3 ドット空ける */
+    print(2, 57, left, 1);
+    crossfader(gx, 57, gw, 7, status.loop_mix || 0);
+    print(gx + gw + 3, 57, right, 1);
+}
+
 function drawLooperSettings() {
     print(2, 0, "Looper Settings", 1);
     const names = status.pnames || [];
@@ -1422,26 +1450,15 @@ function drawPatchSelect() {
      * 一番下に Looper の Mix ゲージを置く余地を作る。
      * RGB値と (thru) はパッドを見れば分かるので出さない。 */
     /* View > Mode が Normal 以外: ここから下は波形 / オシロスコープ / スペクトラムだけ
-     * (行サマリ、Looper の Mix ゲージ、"M: Manual"、"!Not saved!" は出さない。ユーザー指定) */
-    if (status.view | 0) { drawView(inv); return; }
+     * (行サマリ、"M: Manual"、"!Not saved!" は出さない。ユーザー指定)。
+     * v1.13.0: Looper の Mix ゲージは FX Name のときと同じ条件・同じ位置で出し、View はその分だけ縦を縮める (ユーザー指定) */
+    if (status.view | 0) { drawView(inv, loopOn); if (loopOn) drawLoopMix(); return; }
     drawRowSummary(25, 8);
 
     /* Looper の Mix ゲージ。録音中か録音済みのときだけ、画面の一番下に出す。
      * FX Amount ゲージより細くてよい。 */
     if (loopOn) {
-        /* 左端に "Input"、右端に "Looper"。ゲージとの間隔は 1 ドット。
-         * 8等分の点線は Mix には意味がないので出さない。 */
-        /* 右のラベルは記録された長さも出す: "Looper(4bar)"。
-         * その幅を確保するため、左は "In" に縮める。 */
-        const right = "Looper(" + (status.loop_bars || 1) + "bar)";
-        const left = "In";
-        const lw = left.length * 6;
-        const rw = right.length * 6;
-        const gx = 2 + lw;                      /* ゲージ左端 */
-        const gw = 128 - 2 - rw - 3 - gx;       /* 右ラベルとは 3 ドット空ける */
-        print(2, 57, left, 1);
-        crossfader(gx, 57, gw, 7, status.loop_mix || 0);
-        print(gx + gw + 3, 57, right, 1);
+        drawLoopMix();
     } else {
         /* Looper を使っていないときは Edit Mode と同じく左下に導線 (v1.9.43、ユーザー指定)。
          * v1.9.44: 上の行 (4 行目、y=49〜55) と 1 ドット空けるため y=57 (Looper のゲージと同じ高さ) */
@@ -1536,10 +1553,10 @@ function drawOscVolOverlay() {
     const tw = (t) => (typeof text_width === "function") ? text_width(t) : t.length * 6;
     const l1 = "OSC / Sample";
     const l2 = "Volume Adjust: " + oscVolText(status.osc_vol | 0);
-    /* v1.9.39: 枠と「Volume Adjust: 」の位置は値によらず固定。とりうる全ての値 (-16〜+6dB) のうち
+    /* v1.9.39: 枠と「Volume Adjust: 」の位置は値によらず固定。とりうる全ての値 (-16〜+9dB。v1.13.1 で上限を +6 → +9) のうち
      * 最も幅の広い文字列で枠の幅と 2 行目の左端を決め、値はラベルの直後に左詰めで描く */
     let w2max = 0;
-    for (let d = -16; d <= 6; d++) w2max = Math.max(w2max, tw("Volume Adjust: " + oscVolText(d)) - 1);
+    for (let d = -16; d <= 9; d++) w2max = Math.max(w2max, tw("Volume Adjust: " + oscVolText(d)) - 1);
     const w1 = tw(l1) - 1;                                   /* 末尾の字間を除いた実幅 */
     const inner = Math.max(w1, w2max);
     const w = inner + 8, h = 7 * 2 + 3 + 8;                  /* 文字 2 行 (7px + 行間 3px) + 枠 */

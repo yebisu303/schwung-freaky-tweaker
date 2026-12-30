@@ -6,6 +6,7 @@ color 255 255 60
 row 0
   fx rhythmgate
   range 0 7
+  focus 0.700603
   p rate 0.395024 0.147007
   p trigger 1.000000 1.000000
   p amount 1.000000 1.000000

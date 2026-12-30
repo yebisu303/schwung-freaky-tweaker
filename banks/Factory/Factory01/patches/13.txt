@@ -15,8 +15,8 @@ row 0
   p out_gain 0.560070 0.563246
   c bend_time 0.553677
   p bend_time 0.553677 0.553677
-  c bend_fall 0.010000
-  p bend_fall 0.010000 0.010000
+  c bend_fall 0.000000
+  p bend_fall 0.000000 0.000000
 row 1
   fx bitcrush
   range 0 7

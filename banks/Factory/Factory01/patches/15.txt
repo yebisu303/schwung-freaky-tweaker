@@ -6,6 +6,7 @@ color 163 84 0
 row 0
   fx beatrepeat
   range 0 7
+  focus 0.701901
   p rate 0.077922 0.142857
   p interval 0.632500 0.647059
   p trigger 1.000000 1.000000

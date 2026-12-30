@@ -258,11 +258,11 @@ for (const [name, over] of Object.entries(scenarios)) {
   }
 }
 /* v1.9.38: OSC 音量オフセットの表示。値が変わったら中央に 2 行 + 3 重の枠。はみ出さない
- * v1.9.39: -16〜+6dB の全ての値で、枠と 2 行目 (「Volume Adjust: 」) の位置が動かない */
+ * v1.9.39: -16〜+9dB (v1.13.1 で上限を +6 → +9) の全ての値で、枠と 2 行目 (「Volume Adjust: 」) の位置が動かない */
 {
   const seen = [];
   let allOk = true, detail = "";
-  for (let db = -16; db <= 6; db++) {
+  for (let db = -16; db <= 9; db++) {
     const want = "Volume Adjust: " + (db === 0 ? "0dB" : (db > 0 ? "+" + db + "dB" : db + "dB"));
     variant = Object.assign({}, STATUS, { osc_vol: 0, osc_vol_seq: 100 });
     for (let i = 0; i < 2; i++) { globalThis.tick(); await new Promise(r=>setTimeout(r,90)); }
@@ -281,8 +281,8 @@ for (const [name, over] of Object.entries(scenarios)) {
   const frames = new Set(seen.map(v => v.frame)), l2xs = new Set(seen.map(v => v.l2x)), l1xs = new Set(seen.map(v => v.l1x));
   const f = seen.length ? seen[0].frame.split(",").map(Number) : [0, 0, 0, 0];
   const centre = f[0] + f[2] / 2;
-  const ok = allOk && seen.length === 23 && frames.size === 1 && l2xs.size === 1 && l1xs.size === 1 && Math.abs(centre - 64) <= 1;
-  console.log((ok ? "ok   " : "FAIL ") + `osc_vol_overlay fixed layout over -16..+6dB (${seen.length} values: white frame ${[...frames].join(" | ")} (centre x=${centre}), ` +
+  const ok = allOk && seen.length === 26 && frames.size === 1 && l2xs.size === 1 && l1xs.size === 1 && Math.abs(centre - 64) <= 1;
+  console.log((ok ? "ok   " : "FAIL ") + `osc_vol_overlay fixed layout over -16..+9dB (${seen.length} values: white frame ${[...frames].join(" | ")} (centre x=${centre}), ` +
               `"Volume Adjust:" x=${[...l2xs].join("/")}, "OSC / Sample" x=${[...l1xs].join("/")}, lines y=${seen.length ? seen[0].y : "?"}) ${detail}`);
   if (!ok) failures++;
 }
@@ -528,7 +528,8 @@ for (const [name, over] of Object.entries(scenarios)) {
     if (!ok) failures++;
   }
   /* v1.11.0: View > Mode。Normal 以外では Behaviour の行より下 (y=25〜63) が波形 / オシロスコープ / スペクトラムだけになる
-   * (行サマリ、Looper の Mix ゲージ、"M: Manual"、"!Not saved!" は出さない)。128 列すべてに描き、y=25〜63 からはみ出さない */
+   * (行サマリ、"M: Manual"、"!Not saved!" は出さない)。128 列すべてに描き、y=25〜63 からはみ出さない。
+   * v1.13.0: Looper の Mix ゲージ (y=57〜63) を出している間は y=25〜55 の 31 行に縮める */
   {
     const ch = (v) => String.fromCharCode(48 + v);
     const idx = Array.from({ length: 128 }, (_, i) => i);
@@ -540,13 +541,53 @@ for (const [name, over] of Object.entries(scenarios)) {
     const bad = [];
     for (const mode of [1, 2, 3]) {
       globalThis.__view = data[mode];
-      const r = await lastFrame({ patch_mode: 1, view: mode, patch_active: 0, loop_state: 2, loop_mix: 0.5, loop_bars: 4, bank_ro: 1, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
+      const r = await lastFrame({ patch_mode: 1, view: mode, patch_active: 0, loop_state: 0, bank_ro: 1, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
       const low = r.P.filter(p => p[1] >= 25).map(p => p[2]);
+      /* Looper 使用中: 絵 (幅 1 の縦線) は y=25〜55 だけ、128 列すべて。その下に FX Name のときと同じゲージ ("In" / ノブ / "Looper(4bar)" が y=57〜63) */
+      const rl = await lastFrame({ patch_mode: 1, view: mode, patch_active: 0, loop_state: 2, loop_mix: 0.5, loop_bars: 4, bank_ro: 1, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
+      const rn = await lastFrame({ patch_mode: 1, view: 0, patch_active: 0, loop_state: 2, loop_mix: 0.5, loop_bars: 4, bank_ro: 1, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
+      const pic = rl.F.filter(f => f[1] >= 25 && f[1] < 57), colsL = new Set(pic.map(f => f[0]));
+      const picOk = pic.every(f => f[2] === 1 && f[1] + f[3] <= 56) && colsL.size === 128;
+      const gauge = (q) => JSON.stringify([q.P.filter(p => p[1] >= 57), q.F.filter(f => f[1] >= 57)]);
+      const lowL = rl.P.filter(p => p[1] >= 25).map(p => p[2] + "@" + p[1]).join(",");
+      if (!picOk || gauge(rl) !== gauge(rn) || lowL !== "In@57,Looper(4bar)@57" || rl.O.length)
+        bad.push(`mode ${mode} with the Looper: picture inside y=25..55 on 128 columns ${picOk} (${colsL.size}), gauge same as FX Name ${gauge(rl) === gauge(rn)}, text [${lowL}]`);
       const beh = r.P.some(p => p[2] === "Behaviour: ");
       const fs = r.F.filter(f => f[1] >= 25);
       const cols = new Set(); let inside = true;
       for (const f of fs) { for (let x = f[0]; x < f[0] + f[2]; x++) cols.add(x); if (f[0] < 0 || f[0] + f[2] > 128 || f[1] < 25 || f[1] + f[3] > 64 || f[3] < 1) inside = false; }
       if (low.length || !beh || cols.size !== 128 || !inside || r.O.length) bad.push(`mode ${mode}: text below y=25 ${JSON.stringify(low)}, Behaviour ${beh}, columns ${cols.size}, inside ${inside}`);
+    }
+    /* v1.13.0: Looper 使用中の縮め方。上端〜下端いっぱい (0〜38 / 高さ 39) → y=25〜55、中央 (19) → y=40、Spectrum の高さ 1 は 1 のまま */
+    {
+      const LP = { patch_mode: 1, patch_active: 0, behaviour: 0, loop_state: 2, loop_mix: 0.5, loop_bars: 4, sys_menu: 0, loop_set: 0, ka: -1, touch: null };
+      const span = (F, x) => { const ys = []; for (const f of F) if (f[0] === x && f[2] === 1 && f[1] >= 25 && f[1] < 57) for (let y = f[1]; y < f[1] + f[3]; y++) ys.push(y); ys.sort((a, b) => a - b); return ys.length ? ys[0] + "-" + ys[ys.length - 1] : "-"; };
+      globalThis.__view = "W" + idx.map(i => i < 64 ? ch(0) + ch(38) : ch(19) + ch(19)).join("");
+      const w = await lastFrame(Object.assign({ view: 1 }, LP));
+      globalThis.__view = "O" + idx.map(i => i < 64 ? ch(38) : ch(19)).join("");
+      const o = await lastFrame(Object.assign({ view: 2 }, LP));
+      globalThis.__view = "S" + idx.map(i => i < 64 ? ch(39) : ch(1)).join("") + idx.map(() => ch(0)).join("");
+      const sp = await lastFrame(Object.assign({ view: 3 }, LP));
+      const got = [span(w.F, 5), span(w.F, 100), span(o.F, 5), span(o.F, 100), span(sp.F, 5), span(sp.F, 100)].join(" ");
+      if (got !== "25-55 40-40 55-55 40-40 25-55 55-55") bad.push("scaling with the Looper: " + got);
+      /* Punch-In (y=25 を空ける) と Looper の両方 */
+      globalThis.__view = "W" + idx.map(() => ch(0) + ch(38)).join("");
+      const wp = await lastFrame(Object.assign({ view: 1 }, LP, { behaviour: 1 }));
+      if (span(wp.F, 5) !== "26-55") bad.push("Punch-In with the Looper: " + span(wp.F, 5));
+      /* Oscilloscope の反転 (パッチ ON): 縁は y=55 まで */
+      globalThis.__view = "O" + idx.map(() => ch(38)).join("");
+      const oi = await lastFrame(Object.assign({ view: 2 }, LP, { patch_active: 1 }));
+      if (span(oi.F, 5) !== "52-54") bad.push("inverted scope with the Looper: " + span(oi.F, 5));
+      /* Loudness: 枠 (0,26,128,30)、名前 y=28、数字 y=36〜49、メーター y=51〜53、下にゲージ */
+      globalThis.__view = "L-94,-126";
+      const l = await lastFrame(Object.assign({ view: 4 }, LP));
+      const fr = l.R.filter(q => q[1] >= 25).map(q => q.slice(0, 4).join(",")).join(" ");
+      const labs = l.P.filter(p => p[1] >= 25).map(p => p[2] + "@" + p[1]).join(",");
+      const big = l.F.filter(f => f[1] >= 36 && f[1] + f[3] <= 50 && f[0] !== 64), bigTop = Math.min(...big.map(f => f[1])), bigBot = Math.max(...big.map(f => f[1] + f[3] - 1));
+      const met = l.F.filter(f => f[1] >= 50 && f[1] < 57), metOk = met.length > 0 && met.every(f => f[1] >= 51 && f[1] + f[3] <= 54 && f[0] >= 3 && f[0] + f[2] <= 126);
+      const ig = 3 + Math.round(123 * (36 - 12.6) / 36), line = met.filter(f => f[0] === ig && f[2] === 1 && f[3] === 3).map(f => f[1] + "+" + f[3]).join(",");
+      if (fr !== "0,26,128,30" || labs !== "Short-term@28,Integrated@28,In@57,Looper(4bar)@57" || bigTop !== 36 || bigBot !== 49 || !metOk || line !== "51+3" || l.O.length)
+        bad.push(`loudness with the Looper: frame [${fr}], text [${labs}], digits y=${bigTop}..${bigBot}, meter ${metOk}, Integrated line [${line}]`);
     }
     /* Behaviour が白黒反転 (Punch-In) のとき: 反転の箱 (y=16〜24) と波形の間を 1 ドット空ける = y=25 の行には描かない (ユーザー指定) */
     for (const mode of [1, 2, 3]) {
@@ -693,7 +734,7 @@ for (const [name, over] of Object.entries(scenarios)) {
     const rn = await lastFrame({ patch_mode: 1, loop_state: 0, sys_menu: 0, loop_set: 0, ka: -1, touch: null });
     const normal = rn.P.some(p => p[2] === "M: Manual") && rn.P.filter(p => /^[1-4]:/.test(p[2])).length === 4;
     if (!normal) bad.push("Normal: rows / M: Manual missing");
-    console.log((bad.length ? "FAIL " : "ok   ") + "view_modes: Waveform / Oscilloscope / Spectrum draw all 128 columns inside y=25..63 with no text below Behaviour (no rows, Looper gauge, M: Manual or !Not saved!); with Punch-In the top row y=25 is left empty; inverted drawing has a 3-dot rim (Oscilloscope while the patch is on, Waveform only on the columns recorded while it was on); Loudness shows Short-term / Integrated with one meter at the bottom; FX Name is unchanged" + (bad.length ? " " + bad.join("; ") : ""));
+    console.log((bad.length ? "FAIL " : "ok   ") + "view_modes: Waveform / Oscilloscope / Spectrum draw all 128 columns inside y=25..63 with no text below Behaviour (no rows, M: Manual or !Not saved!); with the Looper in use they shrink to y=25..55 above the Mix gauge; with Punch-In the top row y=25 is left empty; inverted drawing has a 3-dot rim (Oscilloscope while the patch is on, Waveform only on the columns recorded while it was on); Loudness shows Short-term / Integrated with one meter at the bottom; FX Name is unchanged" + (bad.length ? " " + bad.join("; ") : ""));
     if (bad.length) failures++;
   }
 }

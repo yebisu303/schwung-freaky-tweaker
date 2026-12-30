@@ -17,7 +17,7 @@
 最大4系統のFXを、右端エンコーダ「**FX Amount**」の位置ひとつでモーフィングする
 **単体動作(Overtake)エフェクター**。Moveの通常UIを完全に乗っ取って動作する。
 
-> 現在のバージョン: **v1.12.4** (`module.json`)。FX は 32 種 (Insert 22 / Send 4 / Sound Generator 3 / MIDI Tool 3)。
+> 現在のバージョン: **v1.13.7** (`module.json`)。FX は 32 種 (Insert 22 / Send 4 / Sound Generator 3 / MIDI Tool 3)。
 > ほかに非表示の FX が 1 つ (Noise Gate。v1.9.0 で選択画面から外した。コードと登録は残してある)。
 
 > **⚠ 使う前に: Schwung の設定 Shortcuts → Open With を `Shift+Vol` にしてください。**
@@ -179,7 +179,7 @@ freakytweaker/
 | 操作 | 機能 |
 |---|---|
 | **ノブ8 (右端)** | FX Amount 0–100% (v1.9.38 で Shift 併用の微調整を廃止。Shift + ノブ8 は将来の機能用に空けてある)。v1.9.42 からパッチごとに Slot を **ノブ5〜8** へ振り分けられる ([ノブアサイン](#ノブアサイン-v1942)) |
-| **Up (+) / Down (−)** (ノブに触れていないとき) | OSC / Sample の音量オフセット −16〜+6dB (1dB 刻み)。[OSC 音量オフセット](#osc-音量オフセット-v1938) |
+| **Up (+) / Down (−)** (ノブに触れていないとき) | OSC / Sample の音量オフセット −16〜+9dB (1dB 刻み)。[OSC 音量オフセット](#osc-音量オフセット-v1938) |
 | ノブ8 (FX Amount のノブ) を**タッチ** | ノブ位置をパッドに表示(離すとフェードアウト) |
 | **トラックボタン 単押し** | その行をミュート/解除 (点灯=有効、消灯=ミュート) |
 | **Session&Note (CC50) を押している間 + パッド** | パッチ切替 (パッド位置 = パッチ1–32) |
@@ -230,6 +230,7 @@ Edit Mode では Delete を修飾キーに使うので切らない。Delete + FX
 
 **int / auto (ジョグ長押しで切り替え)**: **既定は auto (v1.11.0、ユーザー仕様。それまでは毎回 int で起動)**。auto は入力のキックから検出したテンポを使い、
 まだ検出できていない間は内部 BPM で動く。auto 中にジョグを回すと、そのときのテンポを引き継いで int になる。
+**起動時の内部 BPM は 140** (v1.13.7、ユーザー指定。それまでは 120。BPM の値そのものは保存しない。`g_default_bpm`、テストは `fxm_default_bpm_set_test(120)` で 120 にして動かす)。
 **状態は `settings.txt` の `bpm_auto` に覚える** (切り替えた直後に UI スレッドで書く。`bank` の行より前)。
 
 ### Looper
@@ -294,7 +295,7 @@ K6 Automation Slew。「Punch-In Qntz」は「Punch-In Quantize」に。下の�
 | K1 | **Seq Mode** | Standard / Direct Jump | Standard | パターン切替のタイミング。Standard は**今のパターンが 1 周してから**、Direct Jump は**走行位置を保ったまま即時**。**Shift+STEP と Undo+STEP (1 周再生) の両方に効く** (v1.4.3) |
 | K2 | **Line In** (v1.9.31) | On / Off | On (v1.11.0〜。それまでは Off) | 外部入力 (入力メールボックス) をモジュールで取り込んで原音に足すか。**Move の Sampling 画面でモニターを On にしているときは Off にする** (同じ音が二重に入る)。On でもケーブル未検出の間は足さない (下記「外部入力 (Line In)」) |
 | — | **Line-In Gate** (v1.11.0、Audio。当初の名称は Noise Gate) | 下のページへ | Threshold Off | **Line In の音だけ**にかけるノイズゲート (Move 内部の音にはかけない)。Audio の一覧で押し込むと 1 階層下のページに入る: Threshold (Off、-60.0〜0.0dB、0.1dB 刻み。既定 Off = ゲートを通さない) / Attack (0.1〜100ms、既定 0.2ms) / Hold (0〜500ms、既定 100ms) / Release (1〜1000ms、既定 16ms)。処理は非表示の FX「NoiseGate」(`subfx_mod.c`) をそのまま使う。settings.txt の `ng_thresh` (0 = Off、1〜601) / `ng_attack` / `ng_hold` / `ng_release` (0〜200 段)。status の `sys` の 5 つ目が 1 のときこのページ (題は Line-In Gate) |
-| — | **View > Mode** (v1.12.0) | FX Name / Loudness / Oscilloscope / Spectrum / Waveform (画面での並びは A-Z 順。保存する番号は 0 FX Name / 1 Waveform / 2 Oscilloscope / 3 Spectrum / 4 Loudness のまま = `view_mode_step`) | FX Name (当初の名称は Normal。内部では VIEW_NORMAL) | Patch Mode (と Session を押している間) の画面で、Behaviour の行より下 (y=25〜63、128x39 ドット) に何を出すか。FX Name 以外では行の FX 名・Looper の Mix ゲージ・`M: Manual`・`!Not saved!` を出さない (ユーザー指定)。**白黒反転** (ユーザー指定 2026-12-12): 絵 (列ごとの上端〜下端) は黒のまま残し、そこから 3 ドット以内 (dx² + dy² ≤ 10) だけを白く塗る (`drawViewInverted`)。Oscilloscope はパッチが ON (`patch_active`) の間、全体を反転。Waveform は**押してから離すまでの区間だけ**を反転: `view_feed` が列ごとに「その間にパッチが ON だったか」を記録し (`colflag`)、W のデータの後ろに 128 列ぶんの印 ('0' / '1') を付ける。縁は印のある列どうしの間でだけ広げる。境目の縁は徐々に変える (`viewRimRadii`): 入り際は区間の最初の列から 1 → 2 → 3 ドット、終わり際はパッチが OFF になった後の 3 列を 3 → 2 → 1 ドットの縁で描いてからふつうの描き方に戻る (画面の左端で始まっている区間は入り際の扱いをしない)。Spectrum は変えない。Behaviour が白黒反転 (Punch-In / Punch-In Rec) のときは、反転の箱と絵の間を 1 ドット空けるため一番上の行 (y=25) を描かない (倍率は変えない。ユーザー指定)。表示するのは FX を通った後の出力 (クリップ後、L+R の平均)。**Waveform**: 横 128 列 = 1 小節 (BPM 連動)、列ごとに最大 / 最小、右端が今。**Oscilloscope**: 直近 2048 サンプル (46ms) を 128 点、立ち上がりのゼロクロスで揃える。**Waveform と Oscilloscope の縦は等倍** (0dBFS で上下いっぱい。自動倍率 → 固定 2 倍と試した後、ユーザー指定で等倍に戻した 2026-12-12)。**Loudness** (ユーザー仕様 2026-12-12): LUFS (BS.1770 の K 特性 = 高域シェルフ + 38Hz ハイパスをサンプルレートに合わせて作る。左右のパワーの合計、-0.691 のオフセット。左右とも 0dBFS の 1kHz = 0.0 LUFS)。左 = Short-term (直近 **3 秒** = 規格どおり。v1.12.0 は 300ms だったが、ユーザー指定で v1.12.1 から 3 秒。10ms のチャンク 300 個の平均で、溜まるまではある分だけ)、右 = Integrated (Mode を Loudness に切り替えた瞬間から数え直す累計。400ms のブロックを 100ms ごと、-70 LUFS の絶対ゲートと平均 -10 LU の相対ゲート。0.1 LU 刻み 1000 本のヒストグラムで持つ)。計算は Mode が Loudness の間だけ (`view_loud_feed`)。データは `L<Short-term x10>,<Integrated x10>` (-9999 = 出せない → 画面は `-inf` / `---`)。画面 (v1.12.2 のレイアウト、ユーザー指定): エリア全体を 1 ドットの白枠 (0,26)-(127,63) で囲む (y=25 は Behaviour の反転の箱と接しないよう常に空ける)。その中に名前 (y=28)、2 倍の数字 (`bigText`、y=37〜50)、仕切りの点線 (x=64)、最下部に枠なしのメーター (x=3〜125 の 123 ドットが -36〜0 LUFS = v1.12.4。それまでは x=2〜125 が -60〜0。バーは y=55〜60 の 6 ドット。長さ = Short-term、Integrated までは白塗り、それより上は白黒交互の網掛け。Integrated が無い間は全部白。Integrated の位置に y=54〜61 の縦線、その左右 1 ドットは黒 = v1.12.3)。パッドが ON でも Punch-In でも同じ表示。Loudness のデータだけは 80ms ごとに読む (`LOUD_POLL_MS`。数字が 20ms ごとに変わると読めないため。ユーザー指定)。**Spectrum**: 4096 点 FFT (Hann)、20Hz〜20kHz を対数で 128 本、-60〜0dBFS を 39 ドット、バーは 20 ドット / 秒で落ち、ピークは 2 秒ホールド。実装は `dsp/view.c`。音声スレッドはリングと列の更新だけで、FFT は `get_param("view")` (ui.js が status と同じ間隔 = 20ms ごとに読む。v1.11.0 で 80 → 20ms) の中で行う。データは 1 文字 = 1 値 (`'0'` + 値)、先頭が種類 (W / O / S)。status の `view` は Normal のとき出さない。settings.txt の `view_mode` (0〜3)。カテゴリの並びは File / Audio / View / MIDI / Sequencer |
+| — | **View > Mode** (v1.12.0) | FX Name / Loudness / Oscilloscope / Spectrum / Waveform (画面での並びは A-Z 順。保存する番号は 0 FX Name / 1 Waveform / 2 Oscilloscope / 3 Spectrum / 4 Loudness のまま = `view_mode_step`) | FX Name (当初の名称は Normal。内部では VIEW_NORMAL) | Patch Mode (と Session を押している間) の画面で、Behaviour の行より下 (y=25〜63、128x39 ドット) に何を出すか。FX Name 以外では行の FX 名・Looper の Mix ゲージ・`M: Manual`・`!Not saved!` を出さない (ユーザー指定)。**白黒反転** (ユーザー指定 2026-12-12): 絵 (列ごとの上端〜下端) は黒のまま残し、そこから 3 ドット以内 (dx² + dy² ≤ 10) だけを白く塗る (`drawViewInverted`)。Oscilloscope はパッチが ON (`patch_active`) の間、全体を反転。Waveform は**押してから離すまでの区間だけ**を反転: `view_feed` が列ごとに「その間にパッチが ON だったか」を記録し (`colflag`)、W のデータの後ろに 128 列ぶんの印 ('0' / '1') を付ける。縁は印のある列どうしの間でだけ広げる。境目の縁は徐々に変える (`viewRimRadii`): 入り際は区間の最初の列から 1 → 2 → 3 ドット、終わり際はパッチが OFF になった後の 3 列を 3 → 2 → 1 ドットの縁で描いてからふつうの描き方に戻る (画面の左端で始まっている区間は入り際の扱いをしない)。Spectrum は変えない。Behaviour が白黒反転 (Punch-In / Punch-In Rec) のときは、反転の箱と絵の間を 1 ドット空けるため一番上の行 (y=25) を描かない (倍率は変えない。ユーザー指定)。表示するのは FX を通った後の出力 (クリップ後、L+R の平均)。**Waveform**: 横 128 列 = 1 小節 (BPM 連動)、列ごとに最大 / 最小、右端が今。**Oscilloscope**: 直近 2048 サンプル (46ms) を 128 点、立ち上がりのゼロクロスで揃える。**Waveform と Oscilloscope の縦は等倍** (0dBFS で上下いっぱい。自動倍率 → 固定 2 倍と試した後、ユーザー指定で等倍に戻した 2026-12-12)。**Loudness** (ユーザー仕様 2026-12-12): LUFS (BS.1770 の K 特性 = 高域シェルフ + 38Hz ハイパスをサンプルレートに合わせて作る。左右のパワーの合計、-0.691 のオフセット。左右とも 0dBFS の 1kHz = 0.0 LUFS)。左 = Short-term (直近 **3 秒** = 規格どおり。v1.12.0 は 300ms だったが、ユーザー指定で v1.12.1 から 3 秒。10ms のチャンク 300 個の平均で、溜まるまではある分だけ)、右 = Integrated (Mode を Loudness に切り替えた瞬間から数え直す累計。400ms のブロックを 100ms ごと、-70 LUFS の絶対ゲートと平均 -10 LU の相対ゲート。0.1 LU 刻み 1000 本のヒストグラムで持つ)。計算は Mode が Loudness の間だけ (`view_loud_feed`)。データは `L<Short-term x10>,<Integrated x10>` (-9999 = 出せない → 画面は `-inf` / `---`)。画面 (v1.12.2 のレイアウト、ユーザー指定): エリア全体を 1 ドットの白枠 (0,26)-(127,63) で囲む (y=25 は Behaviour の反転の箱と接しないよう常に空ける)。その中に名前 (y=28)、2 倍の数字 (`bigText`、y=37〜50)、仕切りの点線 (x=64)、最下部に枠なしのメーター (x=3〜125 の 123 ドットが -36〜0 LUFS = v1.12.4。それまでは x=2〜125 が -60〜0。バーは y=55〜60 の 6 ドット。長さ = Short-term、Integrated までは白塗り、それより上は白黒交互の網掛け。Integrated が無い間は全部白。Integrated の位置に y=54〜61 の縦線、その左右 1 ドットは黒 = v1.12.3)。パッドが ON でも Punch-In でも同じ表示。**Looper の Mix ゲージ (v1.13.0)**: FX Name 以外でも、Looper が録音中か録音済みなら FX Name のときと同じゲージを y=57〜63 に出す (`drawLoopMix`)。その間、Waveform / Oscilloscope / Spectrum は 39 行を 31 行 (y=25〜55、y=56 は空き) に比例で縮め (`VIEW_H_LOOP`、DSP が送る座標は 39 行のまま)、Loudness は枠 y=26〜55、名前 y=28、数字 y=36〜49、メーター y=51〜53 (3 ドット、縦線も同じ高さ) に詰める。Loudness のデータだけは 80ms ごとに読む (`LOUD_POLL_MS`。数字が 20ms ごとに変わると読めないため。ユーザー指定)。**Spectrum**: 4096 点 FFT (Hann)、20Hz〜20kHz を対数で 128 本、-60〜0dBFS を 39 ドット、バーは 20 ドット / 秒で落ち、ピークは 2 秒ホールド。実装は `dsp/view.c`。音声スレッドはリングと列の更新だけで、FFT は `get_param("view")` (ui.js が status と同じ間隔 = 20ms ごとに読む。v1.11.0 で 80 → 20ms) の中で行う。データは 1 文字 = 1 値 (`'0'` + 値)、先頭が種類 (W / O / S)。status の `view` は Normal のとき出さない。settings.txt の `view_mode` (0〜3)。カテゴリの並びは File / Audio / View / MIDI / Sequencer |
 | — | **View > Refresh Rate** (v1.12.0) | 25fps / 50fps | 50fps | 画面側 (ui.js) が status と View のデータを読んで描き直す間隔。50fps = 20ms、25fps = 40ms (v1.10.0 までは 80ms 固定)。settings.txt の `refresh_ms` (20 / 40)。25fps のときだけ status に `poll: 40` を出し、ui.js の `poll()` がその間隔で読む |
 | — | **View > Level Offset** (v1.12.0。v1.12.0 での名称は Loudness Offset、v1.12.1 で改名) | -24〜+24dB (1dB 刻み) | 0dB | Loudness の Short-term と Integrated の表示 (とメーター) に足す値。再生機 → Line In の間でレベルが下がるぶんを戻して、元の曲の LUFS と同じ数字で読むためのもの (ユーザー指定 2026-12-12)。計測そのものは変えない。**Waveform / Oscilloscope の縦にも同じ dB を掛ける** (`view_format` で 10^(dB/20) 倍。0dB で等倍。Spectrum には掛けない)。settings.txt の `loud_offset` |
 | K3 | **MIDI Clock Out** (v1.9.27) | On / Off | On | MIDI クロック (と Start / Stop) を送出するか。**On でも、Move 本体が MIDI クロックを送出している間は送らない** (下記) |
@@ -1005,7 +1006,7 @@ Morph Param Edit / Common Param Edit / System Settings で、**K1〜K7 に触れ
 **ノブに触れずに Up (+) / Down (−)** を押すと、モジュール全体の **Sound Generator (OSC カテゴリ = DubSiren / Sampler / NoiseGenerator) の音量**を
 1dB ずつ上げ下げする (ユーザー指定)。
 
-- 範囲 **−16dB〜+6dB**、初期値 0dB。**モジュールを起動するたびに 0dB へ戻る** (パッチにも設定にも保存しない)
+- 範囲 **−16dB〜+9dB** (v1.13.1 で上限を +6 → +9。ユーザー指定)、初期値 0dB。**モジュールを起動するたびに 0dB へ戻る** (パッチにも設定にも保存しない)
 - **全パッチ・全行の OSC** にかかる (パッチを切り替えても同じオフセット)
 - 有効な画面: **Edit Mode (Morph Edit を含む) と Patch Mode** だけ。System Settings / Common / Looper Settings / FX Select
   では Up / Down は従来どおり画面を閉じるだけで音量は変えない。ヘルプを開いている間はスクロール。Shift を押している間は何もしない
@@ -1013,9 +1014,9 @@ Morph Param Edit / Common Param Edit / System Settings で、**K1〜K7 に触れ
 - 押し続けると 400ms 後から 60ms ごとにリピート (ノブの + / − と同じ)
 - 変えると画面中央に `OSC / Sample` / `Volume Adjust: +3dB` の 2 行を **1 秒**出す (黒 → 白 → 黒の 3 重枠)。
   表記は `0dB` / `+3dB` / `-5dB`
-- 枠の幅と 2 行目の位置は、とりうる値 (−16〜+6dB) のうち最も幅の広い文字列に合わせて固定し、値はラベルの直後に左詰めで描く
+- 枠の幅と 2 行目の位置は、とりうる値 (−16〜+9dB) のうち最も幅の広い文字列に合わせて固定し、値はラベルの直後に左詰めで描く
   (v1.9.39。v1.9.38 は値の文字数で枠が 107〜117px に変わり、`Volume Adjust:` の左端が x=8〜13 で動いていた)。
-  いまは全 23 値で白枠 (5, 20) 117×23、`Volume Adjust:` x=8、`OSC / Sample` x=29 (テストで確認)
+  いまは全 26 値で白枠 (5, 20) 117×23、`Volume Adjust:` x=8、`OSC / Sample` x=29 (テストで確認)
 - かけ方: OSC の行は「入力 + 発音」を出すので、**発音した分 (出力 − 入力) だけ**に `10^(dB/20)` を掛ける。
   外部入力や前段の行の音は OSC 行をそのまま通り、音量は変わらない。ゲインは 5ms で追従 (ジッパーノイズ防止)
 - 実測 (テスト、DubSiren → Filter 全開、0dB 基準 −21.8dBFS rms): −6 / −16 / +6dB → **−5.97 / −15.97 / +5.92dB**。
@@ -1514,7 +1515,13 @@ Dub Siren と同じくゲート型で、パッチが有効な間だけ鳴る。
 - `Rate` (Roll) … 共通の拍長一覧 (v1.9.20: Triplet OFF = 1/128〜8bar の 12 段、ON = 1/24〜12/3 の 8 段。
   v1.9.19 までは 2 の倍数系 6 段 + トリプレット系 6 段を 1 本に並べた専用テーブル)。
   Swing はシーケンサと共通で、**走行中だけ**、裏の 16 分に来たトリガーをずらす (v1.9.47)
-- **押さえたまま Rate / Steps を変えても鳴り続ける** (v1.9.48)。v1.9.47 の時計は「頭 + k × 間隔」で次の位置を出していたため、
+- **Rate / Steps をどう変えても、格子はゲートの頭が基準** (v1.13.2、ユーザー指定)。トリガー k の位置は常に「頭 + k × 間隔」。間隔を変えたら、
+  新しい間隔の格子のうち「いまより後で、最後に鳴らした位置より後」の最初の点から鳴らす (`sfx_rhy_rebase`。過ぎた点は飛ばすので連打しない)。
+  Rate を変えて元に戻すと、発音位置は変えなかった場合と完全に同じ格子に戻る (v1.9.48 は最後に鳴らした位置から数え直していたので、戻しても格子がずれた)。
+  停止中も 16 分単位で数えるので、テンポが変わっても位置は連続。Euclid の Steps も同じ時計 (パターンの位置 = 頭からの格子の番号)
+  - 実測 (テスト、Sampler / MIDI Note × 停止 / 走行 × 1/8D・1/4・1/8D→1/4→1/32 の 12 通り): 1/16 に戻した後の発音がすべて「変えなかった場合」と同じ位置。
+    1/8D の間は頭 + 3n ステップから 0.0023 ステップ以内
+- (v1.9.48 の記録) **押さえたまま Rate / Steps を変えても鳴り続ける**。v1.9.47 の時計は「頭 + k × 間隔」で次の位置を出していたため、
   間隔を変えると次の位置が遠い先へ飛んだり過去へ戻ったりした (パッドで押さえて Rate を上げて戻すと無音、または連打)。
   **間隔 (停止中はテンポも) が変わったら、最後に鳴らした位置から新しい間隔で数え直す**。数え直した位置がもう過ぎていたら、
   過ぎたぶんは飛ばしていまより後の最初の格子点から鳴らす (`sfx_rhy_rebase`)。シーケンスのゲートで起きにくかったのは、ゲートが短く頭で数え直すため
