@@ -54,7 +54,7 @@ const LED_REFRESH_MS = 3000;
  * draw_image が使えない/画像が無い環境では自動的に飛ばす。 */
 const SPLASH_MS = 2000;
 /* module.json の version と揃えること (JS から module.json は読めないため) */
-const MODULE_VERSION = "1.13.8";
+const MODULE_VERSION = "1.13.9";
 const SPLASH_PATH = "/data/UserData/schwung/modules/overtake/freakytweaker/img/splash.png";
 let splashUntil = 0;
 let splashDead = false;

@@ -5,7 +5,7 @@
 > This is an unofficial third-party module for Schwung. It is not affiliated with, endorsed by, or supported by Ableton.
 > "Ableton" and "Move" are trademarks of Ableton AG.
 >
-> Author: **Yebisu303** / License: **MIT** (`LICENSE`。ロゴを含む画像は対象外 / logo images excluded) / 他者の著作物の表記 / Third-party notices: `THIRD_PARTY_NOTICES.md`
+> Author: **Yebisu303** / License: **MIT** (`LICENSE`) / 他者の著作物の表記 / Third-party notices: `THIRD_PARTY_NOTICES.md`
 > ヘルプ画像のフォント: k8x12 (門真 なむ 氏 / Little Limit, https://littlelimit.net/k8x12.htm) / Help images use the k8x12 font by Num Kadoma.
 > 開発には Anthropic の Claude の支援を受けています。 / Developed with assistance from Anthropic's Claude.
 
@@ -17,7 +17,7 @@
 最大4系統のFXを、右端エンコーダ「**FX Amount**」の位置ひとつでモーフィングする
 **単体動作(Overtake)エフェクター**。Moveの通常UIを完全に乗っ取って動作する。
 
-> 現在のバージョン: **v1.13.8** (`module.json`)。FX は 32 種 (Insert 22 / Send 4 / Sound Generator 3 / MIDI Tool 3)。
+> 現在のバージョン: **v1.13.9** (`module.json`)。FX は 32 種 (Insert 22 / Send 4 / Sound Generator 3 / MIDI Tool 3)。
 > ほかに非表示の FX が 1 つ (Noise Gate。v1.9.0 で選択画面から外した。コードと登録は残してある)。
 
 > **⚠ 使う前に: Schwung の設定 Shortcuts → Open With を `Shift+Vol` にしてください。**

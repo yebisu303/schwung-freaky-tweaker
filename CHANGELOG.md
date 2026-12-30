@@ -4,6 +4,11 @@ Freaky Tweaker (Ableton Move / Schwung overtake module) の変更履歴。
 新しいものが上。番号は `module.json` / `release.json` の version と同じ。
 変更を加えるたびに番号を上げる (機能の追加は 2 桁目、小さい修正は 3 桁目)。
 
+## v1.13.9
+
+- `THIRD_PARTY_NOTICES.md` から「4. Logo images — NOT covered by the MIT License」の章を削除 (作者の指示)。
+  それに合わせて冒頭と README の「ロゴを含む画像は対象外」の一文も削除し、Factory samples の章を 4 に繰り上げた。モジュール本体の動作は変更なし
+
 ## v1.13.8
 
 - `scripts/deploy.ps1` (v4): `freakytweaker\docs\` に置いた PDF を、インストールのたびに消さないようにした (展開の前に退避して、展開の後に戻す)。

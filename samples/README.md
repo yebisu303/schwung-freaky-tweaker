@@ -5,4 +5,4 @@
 `/data/UserData/UserLibrary_base/Samples/Schwung/FreakyTweaker/` (一覧では `user/...`)。
 
 同梱の `.wav` は作者 (Yebisu303) が自身の機材から録音したもので、本リポジトリの MIT ライセンスで配布する
-(`THIRD_PARTY_NOTICES.md` の 5 章)。
+(`THIRD_PARTY_NOTICES.md` の 4 章)。

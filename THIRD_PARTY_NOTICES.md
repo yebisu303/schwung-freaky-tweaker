@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Freaky Tweaker itself is released under the MIT License (see `LICENSE`), **except for the logo images (section 4)**.
+Freaky Tweaker itself is released under the MIT License (see `LICENSE`).
 This file lists material from other authors that is included in, or was used to produce, this repository.
 
 ---
@@ -61,24 +61,7 @@ To regenerate the images, obtain `k8x12.ttf` from the site above and run
 `dsp/subfx_reverb.c` uses the comb / all-pass delay lengths of **Freeverb** by Jezar at Dreampoint,
 which was released into the public domain. The implementation in this repository is original.
 
-## 4. Logo images — NOT covered by the MIT License
-
-The "FREAKY TWEAKER" logo was made with the font **モバイルディスコ (Mobile Disco)** by Flop Design
-(https://www.flopdesign.com/font3/mobiledisco.html). The logo appears in:
-
-- `img/splash.png`
-- `scripts/help_header.png`
-- the header of every help image `img/help_*.png` (rendered from `scripts/help_header.png`)
-
-These images are **excluded from the MIT License** of this repository. They are included only so that the module
-works as distributed, and their use is subject to the font's terms of use (non-commercial use).
-Do not reuse them commercially; if you fork this project for commercial purposes, replace them with your own images.
-
-ロゴ (「FREAKY TWEAKER」) は Flop Design のフォント「モバイルディスコ」で作成しています。
-ロゴを含む画像 (`img/splash.png`、`scripts/help_header.png`、ヘルプ画像 `img/help_*.png` の上端) は
-本リポジトリの MIT ライセンスの対象外で、フォントの利用条件 (非商用) に従います。
-
-## 5. Factory samples — original recordings (MIT)
+## 4. Factory samples — original recordings (MIT)
 
 The samples in `samples/*.wav` are **not third-party material**: they were recorded by the author (Yebisu303)
 from the author's own hardware, and are distributed under the MIT License of this repository.
