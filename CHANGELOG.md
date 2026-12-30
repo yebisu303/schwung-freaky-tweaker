@@ -4,6 +4,11 @@ Freaky Tweaker (Ableton Move / Schwung overtake module) の変更履歴。
 新しいものが上。番号は `module.json` / `release.json` の version と同じ。
 変更を加えるたびに番号を上げる (機能の追加は 2 桁目、小さい修正は 3 桁目)。
 
+## v1.13.8
+
+- `scripts/deploy.ps1` (v4): `freakytweaker\docs\` に置いた PDF を、インストールのたびに消さないようにした (展開の前に退避して、展開の後に戻す)。
+  モジュール本体の動作は v1.13.7 と同じ
+
 ## v1.13.7
 
 - **起動時の BPM を 120 → 140 に** (auto でテンポを検出できていない間と、int に切り替えた直後の値)

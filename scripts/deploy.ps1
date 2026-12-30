@@ -22,7 +22,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $UseCachedImage = $false   # Dockerfile でイメージを作ってあれば $true にする
-$DeployScriptVersion = "3"  # 起動時に表示する。古いスクリプトを実行していないかの確認用
+$DeployScriptVersion = "4"  # 起動時に表示する。古いスクリプトを実行していないかの確認用
 Write-Host "==> deploy.ps1 v$DeployScriptVersion  (cwd: $((Get-Location).Path))"
 
 # tarball は相対パスで渡されることが多い。下の「一時フォルダへコピーして再実行」の
@@ -65,6 +65,18 @@ Write-Host "==> Extract: $Tarball"
 # 中身の削除に失敗した項目があっても止めない: tar は既存ファイルを上書きするので、
 # ビルドには影響しない (build.sh はソースを明示的に列挙しているため、古いファイルが
 # 残っていても拾わない)。残った項目は警告として表示する。
+# 【v4】freakytweaker\docs\ の PDF (説明書・FX Reference・Factory パッチ一覧) は tarball に入っていないので、
+# 中身を消す前に一時フォルダへ退避し、展開のあとで戻す。v3 まではインストールのたびに PDF が消えていた (v1.13.7 で発覚)。
+$pdfKeep = $null
+if (Test-Path "freakytweaker\docs") {
+    $pdfs = @(Get-ChildItem -LiteralPath "freakytweaker\docs" -Filter "*.pdf" -File -ErrorAction SilentlyContinue)
+    if ($pdfs.Count -gt 0) {
+        $pdfKeep = Join-Path $env:TEMP "ft-docs-$([guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $pdfKeep | Out-Null
+        $pdfs | Copy-Item -Destination $pdfKeep
+        Write-Host "==> Keep $($pdfs.Count) PDF(s) from freakytweaker\docs"
+    }
+}
 if (Test-Path "freakytweaker") {
     Get-ChildItem -LiteralPath "freakytweaker" -Force |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
@@ -74,7 +86,16 @@ if (Test-Path "freakytweaker") {
         $left | Select-Object -First 5 | ForEach-Object { Write-Host "      $($_.FullName)" }
     }
 }
-tar xzf $Tarball
+try {
+    tar xzf $Tarball
+} finally {
+    # 退避した PDF を戻す (展開に失敗しても戻す)。戻し終えたら一時フォルダを消す
+    if ($pdfKeep) {
+        if (-not (Test-Path "freakytweaker\docs")) { New-Item -ItemType Directory -Path "freakytweaker\docs" -Force | Out-Null }
+        Get-ChildItem -LiteralPath $pdfKeep -File | Copy-Item -Destination "freakytweaker\docs" -Force
+        Remove-Item -LiteralPath $pdfKeep -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 if (-not (Test-Path "freakytweaker\scripts\build.sh")) { throw "freakytweaker/scripts/build.sh missing after extract" }
 
 # 2. クロスビルド

@@ -17,7 +17,7 @@
 最大4系統のFXを、右端エンコーダ「**FX Amount**」の位置ひとつでモーフィングする
 **単体動作(Overtake)エフェクター**。Moveの通常UIを完全に乗っ取って動作する。
 
-> 現在のバージョン: **v1.13.7** (`module.json`)。FX は 32 種 (Insert 22 / Send 4 / Sound Generator 3 / MIDI Tool 3)。
+> 現在のバージョン: **v1.13.8** (`module.json`)。FX は 32 種 (Insert 22 / Send 4 / Sound Generator 3 / MIDI Tool 3)。
 > ほかに非表示の FX が 1 つ (Noise Gate。v1.9.0 で選択画面から外した。コードと登録は残してある)。
 
 > **⚠ 使う前に: Schwung の設定 Shortcuts → Open With を `Shift+Vol` にしてください。**
@@ -2596,6 +2596,9 @@ Windows からは `scripts/deploy.ps1 <配布tarball> [-Install]` で「展開 �
 (-Install で) scp」まで行える。起動時に `deploy.ps1 v<N>` とスクリプト自身のバージョンを表示するので、
 挙動がおかしいときは古いスクリプトを実行していないかをまず確認する
 (相対パスの tarball を一時フォルダへコピーして再実行する際にパス解決で失敗した件は v2 で解消済み)。
+
+**deploy.ps1 v4 (v1.13.8)**: `freakytweaker\docs\*.pdf` (説明書などの PDF。tarball には入れていない) を、展開の前に一時フォルダへ退避して展開の後に戻す。
+v3 まではインストールのたびに PDF が消えていた。
 
 **deploy.ps1 v3 (v1.9.1)**: 展開前の掃除を「`freakytweaker\` をフォルダごと削除」から
 「**フォルダ本体は残し、中身だけ削除**」に変えた。フォルダを別のプロセスが開いていると
